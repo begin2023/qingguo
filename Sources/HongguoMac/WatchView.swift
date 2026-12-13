@@ -57,7 +57,7 @@ struct WatchView: View {
                                         lowerQuality: lowerQuality,
                                         switchQuality: { quality = $0 }, episodes: episodes, current: current, select: select)
                     } else if let movie, ready {
-                        VideoControls(player: player, definition: movie.definition, resolutions: available,
+                        VideoControls(player: player, seriesID: drama.id, definition: movie.definition, resolutions: available,
                                       attempt: request, episodes: episodes, current: current, previous: previous,
                                       next: next, select: select, ended: $ended, quality: $quality, mode: $mode)
                         if buffering { ProgressView("正在缓冲").allowsHitTesting(false) }

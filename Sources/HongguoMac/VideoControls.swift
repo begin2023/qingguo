@@ -8,6 +8,7 @@ enum PictureMode: String {
 
 struct VideoControls: View {
     let player: AVPlayer
+    let seriesID: String
     let definition: String
     let resolutions: [Int]
     let attempt: UUID
@@ -36,12 +37,18 @@ struct VideoControls: View {
     @ViewState private var showingQuality = false
     @ViewState private var compact = false
     @ViewState private var showingEpisodes = false
+    @ViewState private var showingDanmakuSettings = false
+    @AppStorage("danmakuEnabled") private var danmakuEnabled = true
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.clear.contentShape(Rectangle())
                 .onTapGesture(count: 2) { window.maximize() }
                 .onTapGesture { togglePlayback() }
+            if danmakuEnabled, !ended, let current, let item = player.currentItem {
+                DanmakuOverlay(item: item, seriesID: seriesID, episodeID: current.id, attempt: attempt, seconds: seconds)
+                    .id(attempt)
+            }
             if ended {
                 Button(action: togglePlayback) {
                     Label("重播本集", systemImage: "arrow.counterclockwise").font(.headline)
@@ -56,7 +63,7 @@ struct VideoControls: View {
                     player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                 }
                 toolbar(compact: compact)
-                    .onGeometryChange(for: Bool.self) { $0.size.width < 620 } action: { compact = $0 }
+                    .onGeometryChange(for: Bool.self) { $0.size.width < 685 } action: { compact = $0 }
                     .overlay(alignment: .bottomTrailing) { qualityPicker }
             }
             .padding(.horizontal, 18).padding(.bottom, 14).padding(.top, 26)
@@ -66,6 +73,10 @@ struct VideoControls: View {
         }
         .environment(\.colorScheme, .dark)
         .onChange(of: showingEpisodes) { if showingEpisodes { showingQuality = false } }
+        .onChange(of: showingDanmakuSettings) { if showingDanmakuSettings { showingQuality = false } }
+        .onChange(of: danmakuEnabled) {
+            Diagnostics.record("danmaku.toggle", attempt: attempt, ["enabled": String(danmakuEnabled)])
+        }
         .onContinuousHover { phase in
             if case .active = phase { lastMotion = Date(); visible = true }
         }
@@ -78,7 +89,7 @@ struct VideoControls: View {
     }
 
     private func toolbar(compact: Bool) -> some View {
-        HStack(spacing: compact ? 5 : 11) {
+        HStack(spacing: compact ? 4 : 11) {
             button("backward.end.fill", "上一集") { if let previous { select(previous) } }.disabled(previous == nil)
             button(playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放", action: togglePlayback)
                 .keyboardShortcut(.space, modifiers: [])
@@ -87,6 +98,20 @@ struct VideoControls: View {
             Text(compact ? "缓冲 \(ahead)s" : "已缓冲 \(ahead) 秒").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .help("从当前位置起连续可播放的时长")
             Spacer(minLength: 0)
+            HStack(spacing: 3) {
+                Button { danmakuEnabled.toggle() } label: {
+                    Text(compact ? "弹" : "弹幕").font(.system(size: 13, weight: .bold)).fixedSize()
+                        .strikethrough(!danmakuEnabled)
+                        .foregroundStyle(danmakuEnabled ? Color(red: 1, green: 0.56, blue: 0.58) : .white.opacity(0.8))
+                        .padding(.leading, 7).frame(height: 26).contentShape(Rectangle())
+                }.buttonStyle(HoverStyle()).help(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
+                    .accessibilityLabel(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
+                Button { showingDanmakuSettings.toggle() } label: {
+                    Image(systemName: "chevron.up").font(.system(size: 10, weight: .bold))
+                        .frame(width: 19, height: 26).contentShape(Rectangle())
+                }.buttonStyle(HoverStyle()).help("弹幕设置").accessibilityLabel("弹幕设置")
+                    .popover(isPresented: $showingDanmakuSettings, arrowEdge: .top) { DanmakuSettings() }
+            }.background(.white.opacity(0.13), in: Capsule())
             button(muted || volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", muted ? "取消静音" : "静音") {
                 player.isMuted.toggle()
                 muted = player.isMuted
@@ -138,7 +163,7 @@ struct VideoControls: View {
 
     private func update() {
         playing = player.timeControlStatus != .paused
-        visible = showingEpisodes || showingQuality || !playing || hoveringControls || Date().timeIntervalSince(lastMotion) < 2.5
+        visible = showingEpisodes || showingQuality || showingDanmakuSettings || !playing || hoveringControls || Date().timeIntervalSince(lastMotion) < 2.5
         guard let item = player.currentItem, item.duration.seconds.isFinite else { return }
         duration = max(0, item.duration.seconds)
         if (item.asset as? AVURLAsset)?.url.isFileURL == true {
