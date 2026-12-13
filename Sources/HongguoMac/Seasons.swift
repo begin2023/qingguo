@@ -7,6 +7,14 @@ extension Album {
 
 private extension Season {
     var drama: Drama { Drama(id: seriesId, title: title, cover: coverUrl, count: episodeCount) }
+    var playable: Bool { episodeCount > 0 && !seriesId.isEmpty }
+
+    func displayTitle(in album: Album) -> String {
+        guard title.hasPrefix(album.title) else { return title }
+        let suffix = title.dropFirst(album.title.count).trimmingCharacters(in: .whitespaces)
+        if suffix.isEmpty && index == 1 { return "第一部" }
+        return suffix.hasPrefix("第") ? suffix : title
+    }
 }
 
 struct SeasonMenu: View {
@@ -44,7 +52,7 @@ struct SeasonMenu: View {
                             ScrollView {
                                 VStack(spacing: 5) {
                                     ForEach(album.seasons, id: \.seriesId) { season in
-                                        SeasonRow(season: season, active: season.seriesId == seriesID, updated: false) {
+                                        SeasonRow(season: season, active: season.seriesId == seriesID) {
                                             presented = false
                                         }.id(season.seriesId)
                                     }
@@ -78,13 +86,11 @@ struct SeasonMenu: View {
 private struct SeasonRow: View {
     let season: Season
     let active: Bool
-    let updated: Bool
     let onSelect: () -> Void
     @Environment(Library.self) private var library
 
     var body: some View {
         let record = library.progress(season.drama)
-        let playable = season.episodeCount > 0 && !season.seriesId.isEmpty
         Button {
             onSelect()
             if !active { library.selected = season.drama }
@@ -96,13 +102,12 @@ private struct SeasonRow: View {
                     if let record { Text("看到第 \(record.episode) 集").font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 4)
-                if updated { Text("有更新").font(.caption.bold()).foregroundStyle(Color.coral) }
-                Text(playable ? "\(season.episodeCount) 集" : "待更新").foregroundStyle(.secondary)
+                Text(season.playable ? "\(season.episodeCount) 集" : "待更新").foregroundStyle(.secondary)
             }
             .padding(.horizontal, 12).frame(height: 50)
             .background(active ? Color.coral.opacity(0.14) : Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
-        }.buttonStyle(HoverStyle()).disabled(!playable).help(season.title)
+        }.buttonStyle(HoverStyle()).disabled(!season.playable).help(season.title)
     }
 }
 
@@ -124,31 +129,8 @@ struct FollowedAlbums: View {
                 Button { refresh = UUID() } label: { Label("检查更新", systemImage: "arrow.clockwise") }.disabled(checking)
             }.task(id: refresh) { await checkUpdates() }
             ForEach(library.follows, id: \.libraryID) { saved in
-                let album = latest[saved.libraryID] ?? saved
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text(album.title).font(.title2.bold())
-                        Text("\(album.seasons.count) 部").foregroundStyle(.secondary)
-                        if failed.contains(saved.libraryID) { Text("更新失败，显示上次记录").font(.caption).foregroundStyle(.secondary) }
-                        Spacer()
-                        Button("取消追更") { library.setFollowed(saved, enabled: false) }.foregroundStyle(.secondary)
-                    }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 10) {
-                        ForEach(album.seasons, id: \.seriesId) { season in
-                            let old = saved.seasons.first { $0.seriesId == season.seriesId }
-                            let updated = old == nil || season.episodeCount > (old?.episodeCount ?? 0)
-                            SeasonRow(season: season, active: false, updated: updated) {
-                                if updated {
-                                    var seen = saved
-                                    seen.seasons.removeAll { $0.seriesId == season.seriesId }
-                                    seen.seasons.append(season)
-                                    seen.seasons.sort { $0.index < $1.index }
-                                    library.setFollowed(seen, enabled: true)
-                                }
-                            }
-                        }
-                    }
-                }
+                FollowedAlbumCard(saved: saved, album: latest[saved.libraryID] ?? saved,
+                                  failed: failed.contains(saved.libraryID))
             }
         }
     }
@@ -171,5 +153,116 @@ struct FollowedAlbums: View {
                 Diagnostics.record("albums.failed", ["series": first.seriesId], error: error)
             }
         }
+    }
+}
+
+private struct FollowedAlbumCard: View {
+    let saved: Album
+    let album: Album
+    let failed: Bool
+    @Environment(Library.self) private var library
+    @ViewState private var expanded = false
+
+    private var playbackSeason: Season? {
+        for record in library.history {
+            if let season = album.seasons.first(where: { $0.seriesId == record.drama.id && $0.playable }) {
+                return season
+            }
+        }
+        return album.seasons.first(where: \.playable)
+    }
+
+    var body: some View {
+        let current = playbackSeason
+        let poster = current.flatMap { $0.coverUrl.isEmpty ? nil : $0 }
+            ?? album.seasons.first { !$0.coverUrl.isEmpty } ?? current
+        VStack(spacing: 18) {
+            HStack(spacing: 18) {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: 18) {
+                        if let poster {
+                            Cover(drama: poster.drama).frame(width: 96, height: 128)
+                                .clipShape(RoundedRectangle(cornerRadius: 11))
+                        }
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(album.title).font(.system(size: 19, weight: .bold)).lineLimit(2)
+                            HStack(spacing: 10) {
+                                Text("共 \(album.seasons.count) 部")
+                                if album.seasons.contains(where: hasUpdate) {
+                                    Text("有更新").fontWeight(.semibold).foregroundStyle(Color.coral)
+                                }
+                                if failed { Text("更新失败，显示上次记录") }
+                            }.foregroundStyle(.secondary)
+                            if let current, let record = library.progress(current.drama) {
+                                Text("看到\(current.displayTitle(in: album)) · 第 \(record.episode) 集")
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        HStack(spacing: 6) {
+                            Text(expanded ? "收起" : "展开")
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        }.font(.headline).fixedSize().padding(.trailing, 8)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(HoverStyle()).help(expanded ? "收起系列" : "展开全部作品")
+                if let current {
+                    Button { play(current) } label: {
+                        Label(library.progress(current.drama) == nil ? "立即播放" : "继续播放", systemImage: "play.fill")
+                            .font(.headline).foregroundStyle(.white).padding(.horizontal, 16).frame(height: 36)
+                            .background(Color.coral, in: Capsule()).fixedSize()
+                    }.help("播放\(current.title)")
+                }
+                Menu {
+                    Button("取消追更", role: .destructive) { library.setFollowed(saved, enabled: false) }
+                } label: {
+                    Image(systemName: "ellipsis").font(.headline).frame(width: 32, height: 32)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("更多操作")
+            }
+            if expanded {
+                Divider()
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 196), spacing: 16, alignment: .top)], spacing: 20) {
+                    ForEach(album.seasons, id: \.seriesId) { season in
+                        seasonButton(season)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func seasonButton(_ season: Season) -> some View {
+        Button { play(season) } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                DramaPoster(drama: season.drama, badge: season.playable ? "\(season.episodeCount) 集" : "待更新",
+                            playable: season.playable)
+                    .overlay(alignment: .topLeading) {
+                        if hasUpdate(season) {
+                            Text("有更新").font(.caption.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 8).padding(.vertical, 4).background(Color.coral, in: Capsule()).padding(8)
+                        }
+                    }
+                Text(season.displayTitle(in: album)).font(.system(size: 15, weight: .semibold)).lineLimit(2)
+                if let record = library.progress(season.drama) {
+                    Text("看到第 \(record.episode) 集").foregroundStyle(.secondary)
+                }
+            }.contentShape(Rectangle())
+        }.disabled(!season.playable).help(season.title)
+    }
+
+    private func hasUpdate(_ season: Season) -> Bool {
+        guard let old = saved.seasons.first(where: { $0.seriesId == season.seriesId }) else { return true }
+        return season.episodeCount > old.episodeCount
+    }
+
+    private func play(_ season: Season) {
+        if hasUpdate(season) {
+            var seen = saved
+            seen.seasons.removeAll { $0.seriesId == season.seriesId }
+            seen.seasons.append(season)
+            seen.seasons.sort { $0.index < $1.index }
+            library.setFollowed(seen, enabled: true)
+        }
+        library.selected = season.drama
     }
 }

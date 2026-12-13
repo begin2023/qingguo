@@ -21,7 +21,8 @@ struct Cover: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: alignment).clipped()
         }
-        .task(id: drama.id) {
+        .task(id: [drama.id, drama.cover]) {
+            poster = nil
             do {
                 let image = try await PosterCache.shared.image(for: drama.id, address: drama.cover)
                 if !Task.isCancelled { poster = image }
@@ -168,34 +169,46 @@ struct FeedView: View {
     }
 }
 
+struct DramaPoster: View {
+    let drama: Drama
+    let badge: String
+    var playable = true
+    @ViewState private var hovered = false
+
+    var body: some View {
+        Cover(drama: drama).aspectRatio(0.75, contentMode: .fit)
+            .overlay(alignment: .bottomTrailing) {
+                if !badge.isEmpty {
+                    Text(badge).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 5)).padding(8)
+                }
+            }
+            .overlay {
+                if hovered && playable {
+                    ZStack {
+                        Color.black.opacity(0.24)
+                        Image(systemName: "play.fill").font(.title3).foregroundStyle(.white)
+                            .frame(width: 44, height: 44).background(Color.coral, in: Circle())
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .onHover { hovered = $0 }
+    }
+}
+
 struct DramaGrid: View {
     @Environment(Library.self) private var library
     let items: [Drama]
     var showProgress = false
-    @ViewState private var hovered: String?
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 210), spacing: 18)], spacing: 24) {
             ForEach(items) { drama in
                 Button { library.selected = drama } label: {
                     VStack(alignment: .leading, spacing: 9) {
-                        Cover(drama: drama).aspectRatio(0.75, contentMode: .fit)
-                            .overlay(alignment: .bottomTrailing) {
-                                if drama.count > 0 {
-                                    Text("\(drama.count) 集").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
-                                        .padding(.horizontal, 7).padding(.vertical, 4)
-                                        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 5)).padding(8)
-                                }
-                            }
-                            .overlay {
-                                if hovered == drama.id {
-                                    ZStack {
-                                        Color.black.opacity(0.24)
-                                        Image(systemName: "play.fill").font(.title3).foregroundStyle(.white).frame(width: 44, height: 44).background(Color.coral, in: Circle())
-                                    }
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        DramaPoster(drama: drama, badge: drama.count > 0 ? "\(drama.count) 集" : "")
                         Text(drama.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                         if showProgress, let record = library.progress(drama) {
                             Text("看到第 \(record.episode) 集").foregroundStyle(.secondary)
@@ -204,7 +217,6 @@ struct DramaGrid: View {
                         }
                     }.contentShape(Rectangle())
                 }
-                .onHover { inside in hovered = inside ? drama.id : nil }
                 .help(drama.title)
                 .contextMenu {
                     Button(library.isSaved(drama) ? "取消收藏" : "收藏短剧") { library.toggle(drama) }
