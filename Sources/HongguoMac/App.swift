@@ -66,6 +66,7 @@ struct HongguoApp: App {
 
 struct Browser: View {
     @ViewState private var window = WindowState()
+    @ViewState private var local = LocalPlaylist()
     @Environment(\.colorScheme) private var scheme
     @Environment(Library.self) private var library
     @ViewState private var section = SectionID.home
@@ -76,25 +77,32 @@ struct Browser: View {
     @FocusState private var searching: Bool
 
     var body: some View {
+        let watching = library.selected != nil || local.current != nil
         ZStack {
             HStack(spacing: 0) {
                 navigation
                 VStack(spacing: 0) {
-                header
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        content
+                    header
+                    if section == .local && query.isEmpty {
+                        LocalBrowser(playlist: local)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 22) {
+                                content
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 30).padding(.top, 2).padding(.bottom, 40)
+                        }
+                        .id(refreshID)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 30).padding(.top, 2).padding(.bottom, 40)
-                }
-                .id(refreshID)
                 }
             }
-            .opacity(library.selected == nil ? 1 : 0)
-            .disabled(library.selected != nil)
+            .opacity(watching ? 0 : 1)
+            .disabled(watching)
             if let drama = library.selected {
                 WatchView(drama: drama).id(drama.id)
+            } else if let index = local.current {
+                LocalWatchView(playlist: local, index: index)
             }
         }
         .background((scheme == .dark ? Color.canvas : Color(white: 0.995)).ignoresSafeArea())
@@ -104,6 +112,7 @@ struct Browser: View {
         .buttonStyle(.plain)
         .onExitCommand {
             if window.fullscreen { window.toggleFullscreen() }
+            else if local.current != nil { local.current = nil }
             else if library.selected != nil { library.selected = nil }
             else { resetSearch() }
         }
@@ -225,6 +234,8 @@ struct Browser: View {
                 FeedView(feed: .chart(chart)).id(chart)
             case .collections:
                 FollowedAlbums()
+            case .local:
+                EmptyView()
             case .saved, .recent:
                 let saved = section == .saved
                 HStack {

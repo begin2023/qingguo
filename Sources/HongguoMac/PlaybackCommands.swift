@@ -8,7 +8,7 @@ struct PlaybackActions: FocusedValueKey {
     let mute: () -> Void
     let previous: (() -> Void)?
     let next: (() -> Void)?
-    let danmaku: () -> Void
+    let danmaku: (() -> Void)?
     let fullscreen: () -> Void
 }
 
@@ -39,7 +39,8 @@ struct PlaybackCommands: Commands {
                 Button("调低音量") { actions?.adjustVolume(-5) }.keyboardShortcut(.downArrow, modifiers: [])
                 Button("切换静音") { actions?.mute() }.keyboardShortcut("m", modifiers: [])
                 Divider()
-                Button("显示或隐藏弹幕") { actions?.danmaku() }.keyboardShortcut("d", modifiers: [])
+                Button("显示或隐藏弹幕") { actions?.danmaku?() }.keyboardShortcut("d", modifiers: [])
+                    .disabled(actions?.danmaku == nil)
                 Button("进入或退出全屏") { actions?.fullscreen() }.keyboardShortcut("f", modifiers: [])
             }.disabled(actions == nil)
         }

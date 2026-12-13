@@ -18,6 +18,7 @@ struct ProgressRecord: Codable {
 
 enum SectionID: String, CaseIterable {
     case home = "精选", charts = "排行榜", saved = "我的收藏", collections = "我的系列", recent = "观看历史"
+    case local = "本地播放"
 }
 
 enum Chart: String, CaseIterable {

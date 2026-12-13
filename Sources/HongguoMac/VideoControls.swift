@@ -7,19 +7,23 @@ enum PictureMode: String {
 }
 
 struct VideoControls: View {
+    struct Online {
+        let seriesID: String
+        let preloadStatus: String
+        let definition: String
+        let resolutions: [Int]
+        let episodes: [Episode]
+        let current: Episode?
+        let select: (Episode) -> Void
+        @Binding var quality: Int
+    }
+
     let player: AVPlayer
-    let seriesID: String
-    let preloadStatus: String
-    let definition: String
-    let resolutions: [Int]
     let attempt: UUID
-    let episodes: [Episode]
-    let current: Episode?
-    let previous: Episode?
-    let next: Episode?
-    let select: (Episode) -> Void
+    let online: Online?
+    let previous: (() -> Void)?
+    let next: (() -> Void)?
     @Binding var ended: Bool
-    @Binding var quality: Int
     @Binding var mode: PictureMode
     @Environment(WindowState.self) private var window
     @ViewState private var seconds: Double = 0
@@ -47,9 +51,8 @@ struct VideoControls: View {
         guard !showingEpisodes, !showingDanmakuSettings else { return nil }
         return PlaybackActions(
             playPause: togglePlayback, skip: skip, adjustVolume: adjustVolume, mute: toggleMute,
-            previous: previous.map { episode in { select(episode) } },
-            next: next.map { episode in { select(episode) } },
-            danmaku: { danmakuEnabled.toggle() }, fullscreen: window.toggleFullscreen
+            previous: previous, next: next,
+            danmaku: online == nil ? nil : { danmakuEnabled.toggle() }, fullscreen: window.toggleFullscreen
         )
     }
 
@@ -58,15 +61,15 @@ struct VideoControls: View {
             Color.clear.contentShape(Rectangle())
                 .onTapGesture(count: 2) { window.maximize() }
                 .onTapGesture { togglePlayback() }
-            if danmakuEnabled, !ended, let current, let item = player.currentItem {
-                DanmakuOverlay(item: item, seriesID: seriesID, episodeID: current.id, attempt: attempt, seconds: seconds)
+            if danmakuEnabled, !ended, let online, let current = online.current, let item = player.currentItem {
+                DanmakuOverlay(item: item, seriesID: online.seriesID, episodeID: current.id, attempt: attempt, seconds: seconds)
                     .id(attempt)
             }
             if ended {
                 Button(action: togglePlayback) {
-                    Label("重播本集", systemImage: "arrow.counterclockwise").font(.headline)
+                    Label(online == nil ? "重播" : "重播本集", systemImage: "arrow.counterclockwise").font(.headline)
                         .padding(.horizontal, 20).frame(height: 42).background(Color.coral, in: Capsule())
-                }.buttonStyle(HoverStyle()).help("从头播放本集").frame(maxHeight: .infinity)
+                }.buttonStyle(HoverStyle()).help("从头播放").frame(maxHeight: .infinity)
             }
             VStack(spacing: 6) {
                 PlaybackTimeline(position: seconds, duration: duration, buffered: buffered, seek: seek)
@@ -95,6 +98,7 @@ struct VideoControls: View {
         .onChange(of: showingEpisodes) { if showingEpisodes { showingQuality = false } }
         .onChange(of: showingDanmakuSettings) { if showingDanmakuSettings { showingQuality = false } }
         .onChange(of: danmakuEnabled) {
+            guard online != nil else { return }
             showFeedback(danmakuEnabled ? "弹幕已开启" : "弹幕已关闭")
             Diagnostics.record("danmaku.toggle", attempt: attempt, ["enabled": String(danmakuEnabled)])
         }
@@ -111,39 +115,46 @@ struct VideoControls: View {
 
     private func toolbar(compact: Bool) -> some View {
         HStack(spacing: compact ? 4 : 11) {
-            button("backward.end.fill", "上一集", key: "⌘←") { if let previous { select(previous) } }.disabled(previous == nil)
+            button("backward.end.fill", online == nil ? "上一个视频" : "上一集", key: "⌘←") { previous?() }.disabled(previous == nil)
             button(playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放", key: "空格", action: togglePlayback)
-            button("forward.end.fill", "下一集", key: "⌘→") { if let next { select(next) } }.disabled(next == nil)
+            button("forward.end.fill", online == nil ? "下一个视频" : "下一集", key: "⌘→") { next?() }.disabled(next == nil)
             Text("\(time(seconds)) / \(time(duration))").font(.caption.monospacedDigit())
-            Text(compact ? "缓冲 \(ahead)s" : "已缓冲 \(ahead) 秒").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .help("从当前位置起连续可播放的时长")
-            if !preloadStatus.isEmpty {
-                Image(systemName: preloadStatus == "下一集已缓存" ? "checkmark.circle.fill" : "arrow.down.circle")
-                    .font(.caption).foregroundStyle(.secondary).help(preloadStatus).accessibilityLabel(preloadStatus)
+            if let online {
+                Text(compact ? "缓冲 \(ahead)s" : "已缓冲 \(ahead) 秒").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .help("从当前位置起连续可播放的时长")
+                if !online.preloadStatus.isEmpty {
+                    Image(systemName: online.preloadStatus == "下一集已缓存" ? "checkmark.circle.fill" : "arrow.down.circle")
+                        .font(.caption).foregroundStyle(.secondary).help(online.preloadStatus).accessibilityLabel(online.preloadStatus)
+                }
             }
             Spacer(minLength: 0)
-            HStack(spacing: 3) {
-                Button { danmakuEnabled.toggle() } label: {
-                    Text(compact ? "弹" : "弹幕").font(.system(size: 13, weight: .bold)).fixedSize()
-                        .strikethrough(!danmakuEnabled)
-                        .foregroundStyle(danmakuEnabled ? Color(red: 1, green: 0.56, blue: 0.58) : .white.opacity(0.8))
-                        .padding(.leading, 7).frame(height: 26).contentShape(Rectangle())
-                }.buttonStyle(HoverStyle()).help(danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）")
-                    .accessibilityLabel(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
-                Button { showingDanmakuSettings.toggle() } label: {
-                    Image(systemName: "chevron.up").font(.system(size: 10, weight: .bold))
-                        .frame(width: 19, height: 26).contentShape(Rectangle())
-                }.buttonStyle(HoverStyle()).help("弹幕设置").accessibilityLabel("弹幕设置")
-                    .popover(isPresented: $showingDanmakuSettings, arrowEdge: .top) { DanmakuSettings() }
-            }.background(.white.opacity(0.13), in: Capsule())
+            if online != nil {
+                HStack(spacing: 3) {
+                    Button { danmakuEnabled.toggle() } label: {
+                        Text(compact ? "弹" : "弹幕").font(.system(size: 13, weight: .bold)).fixedSize()
+                            .strikethrough(!danmakuEnabled)
+                            .foregroundStyle(danmakuEnabled ? Color(red: 1, green: 0.56, blue: 0.58) : .white.opacity(0.8))
+                            .padding(.leading, 7).frame(height: 26).contentShape(Rectangle())
+                    }.buttonStyle(HoverStyle()).help(danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）")
+                        .accessibilityLabel(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
+                    Button { showingDanmakuSettings.toggle() } label: {
+                        Image(systemName: "chevron.up").font(.system(size: 10, weight: .bold))
+                            .frame(width: 19, height: 26).contentShape(Rectangle())
+                    }.buttonStyle(HoverStyle()).help("弹幕设置").accessibilityLabel("弹幕设置")
+                        .popover(isPresented: $showingDanmakuSettings, arrowEdge: .top) { DanmakuSettings() }
+                }.background(.white.opacity(0.13), in: Capsule())
+            }
             button(muted || volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", muted ? "取消静音" : "静音", key: "M", action: toggleMute)
             if !compact {
                 Slider(value: Binding(get: { volume }, set: setVolume), in: 0...1)
                     .controlSize(.mini).frame(width: 54).help("调整音量（↑ / ↓）")
             }
-            EpisodeMenu(episodes: episodes, current: current, select: select, presented: $showingEpisodes)
-            Button(definition) { showingQuality.toggle() }
-                .font(.system(size: 12, weight: .bold)).padding(.horizontal, 9).padding(.vertical, 5).background(.white.opacity(0.15), in: Capsule()).fixedSize().help("切换清晰度并记住偏好")
+            if let online {
+                EpisodeMenu(episodes: online.episodes, current: online.current, select: online.select, presented: $showingEpisodes)
+                Button(online.definition) { showingQuality.toggle() }
+                    .font(.system(size: 12, weight: .bold)).padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(.white.opacity(0.15), in: Capsule()).fixedSize().help("切换清晰度并记住偏好")
+            }
             button(mode == .fit ? "arrow.left.and.right" : "aspectratio", mode == .fit ? "拉伸至窗口大小" : "恢复原始比例") {
                 mode = mode == .fit ? .stretch : .fit
             }
@@ -158,16 +169,16 @@ struct VideoControls: View {
     }
 
     @ViewBuilder private var qualityPicker: some View {
-        if showingQuality {
+        if showingQuality, let online {
             VStack(spacing: 3) {
-                ForEach(resolutions, id: \.self) { value in
+                ForEach(online.resolutions, id: \.self) { value in
                     Button {
                         showingQuality = false
-                        quality = value
+                        online.quality = value
                     } label: {
                         Text("\(String(value))p").font(.headline)
                             .frame(width: 88, height: 31)
-                            .background(value == quality ? Color.coral : .clear, in: RoundedRectangle(cornerRadius: 7))
+                            .background(value == online.quality ? Color.coral : .clear, in: RoundedRectangle(cornerRadius: 7))
                             .contentShape(Rectangle())
                     }.help("切换到 \(String(value))p")
                 }

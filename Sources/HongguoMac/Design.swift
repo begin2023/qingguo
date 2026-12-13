@@ -19,6 +19,7 @@ extension SectionID {
         case .saved: "bookmark.fill"
         case .collections: "rectangle.stack.fill"
         case .recent: "clock.arrow.circlepath"
+        case .local: "play.rectangle.fill"
         }
     }
 }

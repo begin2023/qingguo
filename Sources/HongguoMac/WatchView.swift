@@ -59,9 +59,12 @@ struct WatchView: View {
                                         lowerQuality: lowerQuality,
                                         switchQuality: { quality = $0 }, episodes: episodes, current: current, select: select)
                     } else if let movie, ready {
-                        VideoControls(player: player, seriesID: drama.id, preloadStatus: upcoming?.status ?? "", definition: movie.definition, resolutions: available,
-                                      attempt: request, episodes: episodes, current: current, previous: previous,
-                                      next: next, select: select, ended: $ended, quality: $quality, mode: $mode)
+                        let online = VideoControls.Online(seriesID: drama.id, preloadStatus: upcoming?.status ?? "",
+                                                          definition: movie.definition, resolutions: available,
+                                                          episodes: episodes, current: current, select: select, quality: $quality)
+                        VideoControls(player: player, attempt: request, online: online,
+                                      previous: previous.map { episode in { select(episode) } },
+                                      next: next.map { episode in { select(episode) } }, ended: $ended, mode: $mode)
                         if buffering { ProgressView("正在缓冲").allowsHitTesting(false) }
                     } else {
                         VStack(spacing: 16) {
@@ -390,7 +393,7 @@ struct WatchView: View {
     }
 }
 
-private struct NativeVideo: NSViewRepresentable {
+struct NativeVideo: NSViewRepresentable {
     let player: AVPlayer
     let mode: PictureMode
     func makeNSView(context: Context) -> AVPlayerView {
