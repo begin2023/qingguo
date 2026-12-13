@@ -1,0 +1,263 @@
+import SwiftUI
+import Openhongguo
+
+// Select the property wrapper on Command Line Tools installations without SwiftUIMacros.
+typealias ViewState<Value> = SwiftUI.State<Value>
+
+extension Color {
+    static let canvas = Color(red: 0.065, green: 0.067, blue: 0.083)
+    static let coral = Color(red: 1, green: 0.31, blue: 0.32)
+}
+
+@main
+struct HongguoApp: App {
+    @AppStorage("appearance") private var appearance = Appearance.system
+    @AppStorage("memoryMB") private var memory = Limits.memory
+    @ViewState private var library: Library?
+    @ViewState private var failed = false
+
+    var body: some Scene {
+        Window("果果", id: "main") {
+            Group {
+                if let library {
+                    Browser().environment(library)
+                } else if failed {
+                    Retry(message: "红果 SDK 初始化失败", action: start)
+                } else {
+                    ProgressView().onAppear(perform: start)
+                }
+            }
+            .frame(minWidth: 920, minHeight: 640)
+            .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
+            .preferredColorScheme(appearance.scheme)
+            .tint(.coral)
+            .task(id: memory) { await PosterCache.shared.resize(megabytes: memory) }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                Diagnostics.record("app.terminate")
+                Diagnostics.flush()
+            }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1180, height: 812)
+        .windowResizability(.contentMinSize)
+        Settings { Preferences() }
+    }
+
+    private func start() {
+        if let icon = BrandIcon.image { NSApp.applicationIconImage = icon }
+        Diagnostics.record("app.start", ["os": ProcessInfo.processInfo.operatingSystemVersionString,
+                                         "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"])
+        do { try FileManager.default.removeItem(at: Media.cache) }
+        catch CocoaError.fileNoSuchFile { }
+        catch { Diagnostics.record("cache.cleanup.failed", error: error) }
+        URLCache.shared.removeAllCachedResponses()
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+        do {
+            let options = ClientOptions(logger: { Diagnostics.record("sdk", ["message": $0]) })
+            library = Library(client: try .create(options: options))
+            Diagnostics.record("sdk.ready")
+        } catch {
+            Diagnostics.record("sdk.init.failed", error: error)
+            failed = true
+        }
+    }
+}
+
+struct Browser: View {
+    @ViewState private var window = WindowState()
+    @Environment(\.colorScheme) private var scheme
+    @Environment(Library.self) private var library
+    @ViewState private var section = SectionID.home
+    @ViewState private var chart = Chart.hot
+    @ViewState private var input = ""
+    @ViewState private var query = ""
+    @ViewState private var refreshID = UUID()
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                navigation
+                VStack(spacing: 0) {
+                header
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        content
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 30).padding(.top, 2).padding(.bottom, 40)
+                }
+                .id(refreshID)
+                }
+            }
+            .opacity(library.selected == nil ? 1 : 0)
+            .disabled(library.selected != nil)
+            if let drama = library.selected {
+                WatchView(drama: drama).id(drama.id)
+            }
+        }
+        .background((scheme == .dark ? Color.canvas : Color(white: 0.995)).ignoresSafeArea())
+        .background(WindowReader(state: window))
+        .environment(window)
+        .ignoresSafeArea(.container, edges: .top)
+        .buttonStyle(.plain)
+        .onExitCommand {
+            if window.fullscreen { window.toggleFullscreen() }
+            else if library.selected != nil { library.selected = nil }
+            else { resetSearch() }
+        }
+    }
+
+    private var navigation: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                BrandIcon().frame(width: 46, height: 46)
+                Text("果果").font(.system(size: 23, weight: .heavy))
+            }.padding(.leading, 6).padding(.bottom, 21)
+            ForEach(SectionID.allCases, id: \.self) { item in
+                let active = query.isEmpty && item == section
+                if item == .saved { Divider().padding(.vertical, 12).padding(.horizontal, 12) }
+                Button {
+                    resetSearch()
+                    section = item
+                    refreshID = UUID()
+                } label: {
+                    HStack(spacing: 13) {
+                        Image(systemName: item.symbol).font(.system(size: 16, weight: .medium)).frame(width: 21)
+                        Text(item.rawValue).font(.system(size: 14, weight: active ? .bold : .medium))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14).frame(height: 43)
+                    .foregroundStyle(active ? Color.coral : Color.primary.opacity(0.75))
+                    .background(active ? Color.coral.opacity(0.105) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+                    .contentShape(Rectangle())
+                }.buttonStyle(HoverStyle()).help(item.rawValue)
+            }
+            Spacer()
+            if let record = library.history.first {
+                Button { library.selected = record.drama } label: {
+                    HStack(spacing: 9) {
+                        Cover(drama: record.drama).frame(width: 37, height: 49).clipShape(RoundedRectangle(cornerRadius: 6))
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(record.drama.title).lineLimit(1).font(.system(size: 13, weight: .semibold))
+                            Text("续看第 \(record.episode) 集").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }.padding(8).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+                }.buttonStyle(HoverStyle()).help("继续播放" + record.drama.title)
+            }
+            SettingsLink {
+                HStack(spacing: 13) {
+                    Image(systemName: "gearshape").font(.title3)
+                    Text("设置").font(.system(size: 14, weight: .medium))
+                    Spacer()
+                    Text("⌘ ,").font(.caption).foregroundStyle(.tertiary)
+                }.padding(14).contentShape(Rectangle())
+            }.buttonStyle(HoverStyle()).help("外观、播放与缓存设置")
+        }
+        .padding(.horizontal, 14).padding(.top, 44).padding(.bottom, 14)
+        .frame(width: 186).background(.primary.opacity(0.028))
+        .overlay(alignment: .trailing) { Rectangle().fill(.primary.opacity(0.06)).frame(width: 1) }
+        .background(WindowDragSurface())
+    }
+
+    private var header: some View {
+        HStack(spacing: 22) {
+            Text(query.isEmpty ? section.rawValue : "搜索").font(.system(size: 24, weight: .bold))
+            Spacer()
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索短剧", text: $input)
+                    .textFieldStyle(.plain).focused($searching)
+                    .onSubmit {
+                        query = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                        searching = false
+                        refreshID = UUID()
+                    }
+                if input.isEmpty && query.isEmpty {
+                    Button("⌘ F") { searching = true }.keyboardShortcut("f").font(.caption)
+                        .foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 5))
+                } else {
+                    Button(action: resetSearch) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.help("清空搜索")
+                }
+            }
+            .padding(.horizontal, 14).frame(width: 290, height: 38)
+            .background(.primary.opacity(0.055), in: Capsule())
+            .overlay(Capsule().stroke(searching ? Color.coral : Color.primary.opacity(0.06)))
+        }
+        .padding(.horizontal, 30).frame(height: 78)
+        .background(WindowDragSurface())
+    }
+    private func resetSearch() {
+        input = ""
+        query = ""
+        searching = false
+    }
+
+    @ViewBuilder private var content: some View {
+        if !query.isEmpty {
+            Text("“\(query)” 的搜索结果").font(.title.bold()).lineLimit(1)
+            FeedView(feed: .search(query))
+        } else {
+            switch section {
+            case .home:
+                Spotlight()
+                HStack {
+                    Text("正在热播").font(.system(size: 23, weight: .bold))
+                    Spacer()
+                    Button { chart = .hot; section = .charts; refreshID = UUID() } label: {
+                        HStack(spacing: 5) { Text("查看榜单"); Image(systemName: "chevron.right").font(.caption) }
+                    }.foregroundStyle(.secondary)
+                }.padding(.top, 6)
+                FeedView(feed: .chart(.hot))
+            case .charts:
+                HStack(spacing: 12) {
+                    ForEach(Chart.allCases, id: \.self) { item in
+                        Button { chart = item } label: {
+                            Text(item.rawValue).font(.headline).padding(.horizontal, 18).padding(.vertical, 9)
+                                .foregroundStyle(chart == item ? Color.white : .primary)
+                                .background(chart == item ? .coral : Color.primary.opacity(0.08), in: Capsule())
+                        }
+                    }
+                }
+                FeedView(feed: .chart(chart)).id(chart)
+            case .saved, .recent:
+                let saved = section == .saved
+                HStack {
+                    Spacer()
+                    if !saved && !library.history.isEmpty {
+                        Button("清空历史") { library.history = []; library.saveHistory() }.foregroundStyle(.secondary)
+                    }
+                }
+                let dramas = saved ? library.favorites : library.history.map(\.drama)
+                if dramas.isEmpty {
+                    ContentUnavailableView(saved ? "还没有收藏的短剧" : "还没有观看记录", systemImage: saved ? "bookmark" : "clock")
+                        .frame(height: 340)
+                } else {
+                    DramaGrid(items: dramas, showProgress: !saved)
+                }
+            }
+        }
+    }
+}
+
+struct WindowDragSurface: View {
+    @Environment(WindowState.self) private var window
+    var body: some View {
+        Color.clear.contentShape(Rectangle())
+            .onTapGesture(count: 2) { window.maximize() }
+            .simultaneousGesture(WindowDragGesture())
+    }
+}
+
+struct Retry: View {
+    let message: String
+    let action: () -> Void
+    var body: some View {
+        VStack(spacing: 14) {
+            Text(message).foregroundStyle(.secondary)
+            Button("重试", action: action).buttonStyle(.bordered)
+        }.frame(maxWidth: .infinity, minHeight: 155)
+    }
+}

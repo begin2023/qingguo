@@ -1,0 +1,130 @@
+import SwiftUI
+import Openhongguo
+
+struct Drama: Identifiable, Codable, Equatable {
+    let id: String
+    let title: String
+    var cover: String
+    let count: Int
+    var score = ""
+    var synopsis = ""
+}
+
+struct ProgressRecord: Codable {
+    let drama: Drama
+    let episode: Int
+    let seconds: Double
+}
+
+enum SectionID: String, CaseIterable {
+    case home = "精选", charts = "排行榜", saved = "我的收藏", recent = "观看历史"
+}
+
+enum Chart: String, CaseIterable {
+    case hot = "热播榜", new = "新剧榜", searches = "热搜榜", saved = "收藏榜", picks = "推荐榜"
+
+    var board: String {
+        switch self {
+        case .hot: "ranklist_hot_play_sc"
+        case .new: "ranklist_new_rank_sc"
+        case .searches: "ranklist_hot_search_sc"
+        case .saved: "ranklist_followed"
+        case .picks: "ranklist_hot_sc"
+        }
+    }
+}
+
+enum Feed: Hashable {
+    case chart(Chart), search(String)
+}
+
+@MainActor @Observable
+final class Library {
+    let client: OpenhongguoClient
+    var selected: Drama?
+    var favorites: [Drama] = []
+    var history: [ProgressRecord] = []
+
+    init(client: OpenhongguoClient) {
+        self.client = client
+        if let data = UserDefaults.standard.data(forKey: "favorites") {
+            do { favorites = try JSONDecoder().decode([Drama].self, from: data) }
+            catch { Diagnostics.record("favorites.decode.failed", error: error) }
+        }
+        if let data = UserDefaults.standard.data(forKey: "history") {
+            do { history = try JSONDecoder().decode([ProgressRecord].self, from: data) }
+            catch { Diagnostics.record("history.decode.failed", error: error) }
+        }
+    }
+
+    func isSaved(_ drama: Drama) -> Bool { favorites.contains { $0.id == drama.id } }
+
+    func toggle(_ drama: Drama) {
+        if isSaved(drama) { favorites.removeAll { $0.id == drama.id } }
+        else { favorites.insert(drama, at: 0) }
+        do { UserDefaults.standard.set(try JSONEncoder().encode(favorites), forKey: "favorites") }
+        catch { Diagnostics.record("favorites.save.failed", error: error) }
+    }
+
+    func progress(_ drama: Drama) -> ProgressRecord? { history.first { $0.drama.id == drama.id } }
+
+    func record(_ drama: Drama, episode: Int, seconds: Double) {
+        history.removeAll { $0.drama.id == drama.id }
+        history.insert(ProgressRecord(drama: drama, episode: episode, seconds: seconds), at: 0)
+        history = Array(history.prefix(100))
+        saveHistory()
+    }
+
+    func saveHistory() {
+        do { UserDefaults.standard.set(try JSONEncoder().encode(history), forKey: "history") }
+        catch { Diagnostics.record("history.save.failed", error: error) }
+    }
+}
+
+@MainActor @Observable
+final class Catalog {
+    var items: [Drama] = []
+    var loading = false
+    var failure: String?
+    var cursor: String?
+
+    func load(_ feed: Feed, from client: OpenhongguoClient) async {
+        guard !loading else { return }
+        loading = true
+        failure = nil
+        defer { loading = false }
+        let source = switch feed {
+        case .chart(let chart): chart.board
+        case .search: "search"
+        }
+        let started = ContinuousClock.now
+        Diagnostics.record("catalog.load", ["source": source, "offset": String(items.count)])
+        do {
+            let next: String?
+            let batch: [Drama]
+            switch feed {
+            case let .chart(chart):
+                let page = try await client.shortRank(.init(content: "all", board: chart.board, cursor: cursor))
+                next = page.hasMore ? page.cursor : nil
+                batch = page.items.filter { !$0.promoted }.map {
+                    Drama(id: $0.seriesId, title: $0.title, cover: $0.coverUrl, count: $0.episodeCount, score: $0.score)
+                }
+            case let .search(keyword):
+                let page = try await client.search(keyword, options: .init(cursor: cursor, tab: "剧集"))
+                next = page.hasMore ? page.cursor : nil
+                batch = page.items.map {
+                    Drama(id: $0.id, title: $0.title, cover: $0.coverUrl, count: $0.episodeCount, synopsis: $0.description)
+                }.sorted { $0.title.hasPrefix(keyword) && !$1.title.hasPrefix(keyword) }
+            }
+            try Task.checkCancellation()
+            var ids = Set(items.map(\.id))
+            items += batch.filter { !$0.id.isEmpty && !$0.title.isEmpty && ids.insert($0.id).inserted }
+            cursor = next != cursor && next != "" ? next : nil
+            Diagnostics.record("catalog.loaded", ["source": source, "count": String(batch.count),
+                "more": String(cursor != nil), "elapsed": started.duration(to: .now).description])
+        } catch {
+            Diagnostics.record(Task.isCancelled ? "catalog.cancelled" : "catalog.failed", ["source": source], error: error)
+            if !Task.isCancelled { failure = "暂时无法获取剧集，请检查网络后重试" }
+        }
+    }
+}
