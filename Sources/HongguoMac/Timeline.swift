@@ -53,6 +53,6 @@ struct PlaybackTimeline: View {
         .accessibilityAdjustableAction { direction in
             seek(max(0, min(duration, position + (direction == .increment ? 5 : -5))))
         }
-        .help("点击或拖动跳转，灰色为已缓存区间")
+        .help("点击或拖动跳转，灰色为已缓存区间。← / → 跳转 5 秒，按住 ⇧ 跳转 15 秒")
     }
 }

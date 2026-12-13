@@ -26,6 +26,8 @@ struct WatchView: View {
 
     @ViewState private var ended = false
     @ViewState private var ready = false
+    @ViewState private var upcoming: EpisodePreload?
+    @AppStorage("preload") private var preload = true
     @ViewState private var buffering = false
     @ViewState private var lastProgress = ContinuousClock.now
     @ViewState private var lastPosition = 0.0
@@ -57,7 +59,7 @@ struct WatchView: View {
                                         lowerQuality: lowerQuality,
                                         switchQuality: { quality = $0 }, episodes: episodes, current: current, select: select)
                     } else if let movie, ready {
-                        VideoControls(player: player, seriesID: drama.id, definition: movie.definition, resolutions: available,
+                        VideoControls(player: player, seriesID: drama.id, preloadStatus: upcoming?.status ?? "", definition: movie.definition, resolutions: available,
                                       attempt: request, episodes: episodes, current: current, previous: previous,
                                       next: next, select: select, ended: $ended, quality: $quality, mode: $mode)
                         if buffering { ProgressView("正在缓冲").allowsHitTesting(false) }
@@ -96,6 +98,8 @@ struct WatchView: View {
         .task(id: failure == nil ? request : nil) { [request] in
             if failure == nil { await play(attempt: request) }
         }
+        .onChange(of: disk) { discardPreload() }
+        .onChange(of: preload) { if !preload { discardPreload() } }
         .onChange(of: quality) {
             reload("quality", paused: ready && !ended && player.timeControlStatus == .paused)
         }
@@ -151,6 +155,9 @@ struct WatchView: View {
                     .padding(.horizontal, 10).padding(.vertical, 5).background(.primary.opacity(0.055), in: Capsule())
             }
             Spacer()
+            if let series, series.isMultiSeason || !series.relatedAlbumId.isEmpty {
+                SeasonMenu(seriesID: drama.id)
+            }
             if movie == nil && !available.isEmpty {
                 Menu("清晰度") {
                     ForEach(available, id: \.self) { value in
@@ -205,14 +212,14 @@ struct WatchView: View {
             if failure != nil { reload("retry") }
             return
         }
-        reload("episode")
+        reload("episode", keeping: episode.id)
         current = episode
         available = []
     }
 
-    private func reload(_ reason: String, paused: Bool = false) {
+    private func reload(_ reason: String, paused: Bool = false, keeping episodeID: String? = nil) {
         let previousAttempt = request
-        stop()
+        stop(keeping: episodeID)
         failure = nil
         resumePaused = paused
         request = UUID()
@@ -238,18 +245,33 @@ struct WatchView: View {
             stage = "resolve"
             lastProgress = .now
             Diagnostics.record("playback.resolve", attempt: attempt, ["episode": current.id, "number": String(current.number)])
-            let result = try await library.client.resolvePlayback(current.id)
-            try check(attempt)
-            available = Set(result.playback.compatible.map(\.resolution).filter { $0 > 0 }).sorted(by: >)
-            length = result.playback.durationSeconds
-            stage = "load"
-            lastProgress = .now
-            Diagnostics.record("playback.resolved", attempt: attempt, ["available": String(describing: available), "duration": String(length)])
-            let loaded = try await Media.shared.load(result, quality: quality, budget: disk * Limits.mb, attempt: attempt) { fraction in
-                Task { @MainActor in
-                    guard request == attempt, failure == nil, movie == nil else { return }
-                    lastProgress = .now
-                    download = fraction
+            var prepared: EpisodePreload.Prepared?
+            if let preload = upcoming {
+                upcoming = nil
+                prepared = await preload.take()
+                Diagnostics.record(prepared == nil ? "preload.fallback" : "preload.hit", attempt: attempt,
+                                   ["preload": preload.attempt.uuidString])
+            }
+            let loaded: Movie
+            if let prepared {
+                available = prepared.resolutions
+                length = prepared.duration
+                loaded = prepared.movie
+            } else {
+                try check(attempt)
+                let result = try await library.client.resolvePlayback(current.id)
+                try check(attempt)
+                available = result.playback.resolutions
+                length = result.playback.durationSeconds
+                stage = "load"
+                lastProgress = .now
+                Diagnostics.record("playback.resolved", attempt: attempt, ["available": String(describing: available), "duration": String(length)])
+                loaded = try await Media.shared.load(result, quality: quality, budget: disk * Limits.mb, attempt: attempt) { fraction in
+                    Task { @MainActor in
+                        guard request == attempt, failure == nil, movie == nil else { return }
+                        lastProgress = .now
+                        download = fraction
+                    }
                 }
             }
             guard !Task.isCancelled, request == attempt, failure == nil else {
@@ -263,7 +285,7 @@ struct WatchView: View {
             if player.status == .failed { player = AVPlayer() }
             player.replaceCurrentItem(with: item)
             while item.status == .unknown {
-                try await Task.sleep(for: .milliseconds(150))
+                try await Task.sleep(for: .milliseconds(25))
                 try check(attempt)
             }
             guard item.status == .readyToPlay else { throw item.error ?? PlayerError.invalidVideo }
@@ -306,6 +328,9 @@ struct WatchView: View {
         }
         let state = player.timeControlStatus
         let seconds = player.currentTime().seconds
+        if preload, upcoming == nil, state == .playing, seconds >= 2, let next {
+            upcoming = EpisodePreload(client: library.client, episode: next, quality: quality, disk: disk, parent: request)
+        }
         if state != lastState {
             Diagnostics.record("player.state", attempt: request, ["state": String(state.rawValue), "seconds": String(seconds),
                 "waiting": player.reasonForWaitingToPlay?.rawValue ?? ""])
@@ -340,7 +365,15 @@ struct WatchView: View {
         if seconds.isFinite { library.record(drama, episode: current.number, seconds: max(seconds, 0)) }
     }
 
-    private func stop() {
+    private func discardPreload() {
+        upcoming?.discard()
+        upcoming = nil
+    }
+
+    private func stop(keeping episodeID: String? = nil) {
+        if let upcoming, upcoming.episode.id != episodeID || upcoming.quality != quality || upcoming.disk != disk {
+            discardPreload()
+        }
         save()
         if movie != nil { Diagnostics.record("player.stop", attempt: request, ["seconds": String(player.currentTime().seconds)]) }
         player.pause()

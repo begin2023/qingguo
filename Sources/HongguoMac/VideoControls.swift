@@ -9,6 +9,7 @@ enum PictureMode: String {
 struct VideoControls: View {
     let player: AVPlayer
     let seriesID: String
+    let preloadStatus: String
     let definition: String
     let resolutions: [Int]
     let attempt: UUID
@@ -39,6 +40,18 @@ struct VideoControls: View {
     @ViewState private var showingEpisodes = false
     @ViewState private var showingDanmakuSettings = false
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
+    @ViewState private var feedback: String?
+    @ViewState private var feedbackUntil = Date.distantPast
+
+    private var playbackActions: PlaybackActions? {
+        guard !showingEpisodes, !showingDanmakuSettings else { return nil }
+        return PlaybackActions(
+            playPause: togglePlayback, skip: skip, adjustVolume: adjustVolume, mute: toggleMute,
+            previous: previous.map { episode in { select(episode) } },
+            next: next.map { episode in { select(episode) } },
+            danmaku: { danmakuEnabled.toggle() }, fullscreen: window.toggleFullscreen
+        )
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -56,12 +69,7 @@ struct VideoControls: View {
                 }.buttonStyle(HoverStyle()).help("从头播放本集").frame(maxHeight: .infinity)
             }
             VStack(spacing: 6) {
-                PlaybackTimeline(position: seconds, duration: duration, buffered: buffered) { target in
-                    Diagnostics.record("player.seek", attempt: attempt, ["from": String(seconds), "to": String(target)])
-                    ended = false
-                    seconds = target
-                    player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-                }
+                PlaybackTimeline(position: seconds, duration: duration, buffered: buffered, seek: seek)
                 toolbar(compact: compact)
                     .onGeometryChange(for: Bool.self) { $0.size.width < 685 } action: { compact = $0 }
                     .overlay(alignment: .bottomTrailing) { qualityPicker }
@@ -71,10 +79,23 @@ struct VideoControls: View {
             .onHover { hoveringControls = $0 }
             .opacity(visible ? 1 : 0).allowsHitTesting(visible)
         }
+        .overlay(alignment: .bottom) {
+            if let feedback {
+                Text(feedback).font(.system(size: 14, weight: .semibold).monospacedDigit())
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(.black.opacity(0.82), in: Capsule()).padding(.bottom, 84)
+                    .allowsHitTesting(false)
+            }
+        }
+        .focusedSceneValue(\.playback, playbackActions)
+        .background {
+            if !showingEpisodes && !showingDanmakuSettings { SeekKeys(skip: skip) }
+        }
         .environment(\.colorScheme, .dark)
         .onChange(of: showingEpisodes) { if showingEpisodes { showingQuality = false } }
         .onChange(of: showingDanmakuSettings) { if showingDanmakuSettings { showingQuality = false } }
         .onChange(of: danmakuEnabled) {
+            showFeedback(danmakuEnabled ? "弹幕已开启" : "弹幕已关闭")
             Diagnostics.record("danmaku.toggle", attempt: attempt, ["enabled": String(danmakuEnabled)])
         }
         .onContinuousHover { phase in
@@ -90,13 +111,16 @@ struct VideoControls: View {
 
     private func toolbar(compact: Bool) -> some View {
         HStack(spacing: compact ? 4 : 11) {
-            button("backward.end.fill", "上一集") { if let previous { select(previous) } }.disabled(previous == nil)
-            button(playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放", action: togglePlayback)
-                .keyboardShortcut(.space, modifiers: [])
-            button("forward.end.fill", "下一集") { if let next { select(next) } }.disabled(next == nil)
+            button("backward.end.fill", "上一集", key: "⌘←") { if let previous { select(previous) } }.disabled(previous == nil)
+            button(playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放", key: "空格", action: togglePlayback)
+            button("forward.end.fill", "下一集", key: "⌘→") { if let next { select(next) } }.disabled(next == nil)
             Text("\(time(seconds)) / \(time(duration))").font(.caption.monospacedDigit())
             Text(compact ? "缓冲 \(ahead)s" : "已缓冲 \(ahead) 秒").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .help("从当前位置起连续可播放的时长")
+            if !preloadStatus.isEmpty {
+                Image(systemName: preloadStatus == "下一集已缓存" ? "checkmark.circle.fill" : "arrow.down.circle")
+                    .font(.caption).foregroundStyle(.secondary).help(preloadStatus).accessibilityLabel(preloadStatus)
+            }
             Spacer(minLength: 0)
             HStack(spacing: 3) {
                 Button { danmakuEnabled.toggle() } label: {
@@ -104,7 +128,7 @@ struct VideoControls: View {
                         .strikethrough(!danmakuEnabled)
                         .foregroundStyle(danmakuEnabled ? Color(red: 1, green: 0.56, blue: 0.58) : .white.opacity(0.8))
                         .padding(.leading, 7).frame(height: 26).contentShape(Rectangle())
-                }.buttonStyle(HoverStyle()).help(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
+                }.buttonStyle(HoverStyle()).help(danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）")
                     .accessibilityLabel(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
                 Button { showingDanmakuSettings.toggle() } label: {
                     Image(systemName: "chevron.up").font(.system(size: 10, weight: .bold))
@@ -112,17 +136,10 @@ struct VideoControls: View {
                 }.buttonStyle(HoverStyle()).help("弹幕设置").accessibilityLabel("弹幕设置")
                     .popover(isPresented: $showingDanmakuSettings, arrowEdge: .top) { DanmakuSettings() }
             }.background(.white.opacity(0.13), in: Capsule())
-            button(muted || volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", muted ? "取消静音" : "静音") {
-                player.isMuted.toggle()
-                muted = player.isMuted
-            }
+            button(muted || volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", muted ? "取消静音" : "静音", key: "M", action: toggleMute)
             if !compact {
-                Slider(value: $volume, in: 0...1).controlSize(.mini).frame(width: 54).help("调整音量")
-                .onChange(of: volume) {
-                    player.volume = volume
-                    player.isMuted = false
-                    muted = false
-                }
+                Slider(value: Binding(get: { volume }, set: setVolume), in: 0...1)
+                    .controlSize(.mini).frame(width: 54).help("调整音量（↑ / ↓）")
             }
             EpisodeMenu(episodes: episodes, current: current, select: select, presented: $showingEpisodes)
             Button(definition) { showingQuality.toggle() }
@@ -136,7 +153,7 @@ struct VideoControls: View {
                 }
             }
             button(window.fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                   window.fullscreen ? "退出全屏" : "进入全屏") { window.toggleFullscreen() }
+                   window.fullscreen ? "退出全屏" : "进入全屏", key: "F") { window.toggleFullscreen() }
         }
     }
 
@@ -162,6 +179,7 @@ struct VideoControls: View {
     }
 
     private func update() {
+        if feedback != nil, Date() >= feedbackUntil { feedback = nil }
         playing = player.timeControlStatus != .paused
         visible = showingEpisodes || showingQuality || showingDanmakuSettings || !playing || hoveringControls || Date().timeIntervalSince(lastMotion) < 2.5
         guard let item = player.currentItem, item.duration.seconds.isFinite else { return }
@@ -184,6 +202,48 @@ struct VideoControls: View {
         String(format: "%02d:%02d", Int(value) / 60, Int(value) % 60)
     }
 
+    private func showFeedback(_ text: String) {
+        lastMotion = Date()
+        visible = true
+        feedbackUntil = lastMotion.addingTimeInterval(0.9)
+        feedback = text
+    }
+
+    private func seek(to target: Double) {
+        Diagnostics.record("player.seek", attempt: attempt, ["from": String(seconds), "to": String(target)])
+        ended = false
+        seconds = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func skip(_ delta: Double) {
+        guard duration > 0 else { return }
+        let position = player.currentTime().seconds
+        let target = min(duration, max(0, (position.isFinite ? position : seconds) + delta))
+        seek(to: target)
+        let direction = delta < 0 ? "快退" : "快进"
+        showFeedback("\(direction) \(Int(abs(delta))) 秒  ·  \(time(target)) / \(time(duration))")
+    }
+
+    private func setVolume(_ value: Float) {
+        volume = min(1, max(0, value))
+        player.volume = volume
+        player.isMuted = false
+        muted = false
+    }
+
+    private func adjustVolume(_ delta: Int) {
+        let percent = Int((volume * 100).rounded()) + delta
+        setVolume(Float(percent) / 100)
+        showFeedback("音量 \(Int((volume * 100).rounded()))%")
+    }
+
+    private func toggleMute() {
+        player.isMuted.toggle()
+        muted = player.isMuted
+        showFeedback(muted ? "已静音" : "已取消静音")
+    }
+
     private func togglePlayback() {
         if showingQuality { showingQuality = false; return }
         if player.timeControlStatus == .paused {
@@ -197,10 +257,10 @@ struct VideoControls: View {
         update()
     }
 
-    private func button(_ icon: String, _ text: String, action: @escaping () -> Void) -> some View {
+    private func button(_ icon: String, _ text: String, key: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 15, weight: .medium))
                 .frame(width: 23, height: 26).contentShape(Rectangle())
-        }.buttonStyle(HoverStyle()).help(text).accessibilityLabel(text)
+        }.buttonStyle(HoverStyle()).help(key.map { "\(text)（\($0)）" } ?? text).accessibilityLabel(text)
     }
 }

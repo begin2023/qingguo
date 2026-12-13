@@ -40,6 +40,7 @@ struct HongguoApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 812)
         .windowResizability(.contentMinSize)
+        .commands { PlaybackCommands() }
         Settings { Preferences() }
     }
 
@@ -222,6 +223,8 @@ struct Browser: View {
                     }
                 }
                 FeedView(feed: .chart(chart)).id(chart)
+            case .collections:
+                FollowedAlbums()
             case .saved, .recent:
                 let saved = section == .saved
                 HStack {

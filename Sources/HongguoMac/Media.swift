@@ -64,7 +64,7 @@ actor Media {
     }
 
     // Wait for the previous transfer and its helper to release their disk space.
-    func load(_ result: PlaybackResult, quality: Int, budget: Int, attempt: UUID,
+    func load(_ result: PlaybackResult, quality: Int, budget: Int, attempt: UUID, prefetch: Bool = false,
               progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> Movie {
         if busy { await withCheckedContinuation { waiters.append($0) } }
         busy = true
@@ -82,19 +82,19 @@ actor Media {
         let definition = stream.definition.isEmpty ? "\(stream.resolution)p" : stream.definition
         Diagnostics.record("stream.selected", attempt: attempt, ["definition": definition, "width": String(stream.width),
             "height": String(stream.height), "bytes": String(stream.size), "sources": String(urls.count)])
-        if !result.playback.protected && !stream.protected {
+        let requiresPreparation = result.playback.protected || stream.protected
+        if !requiresPreparation && (!prefetch || stream.hls) {
             return Movie(url: first, definition: definition)
         }
-        if let error = result.contentKeyError { throw error }
-        guard let key = result.contentKey?.key, !key.isEmpty else { throw PlayerError.unavailable }
-        guard stream.size < budget else { throw PlayerError.diskLimit }
-        let helper = try playerHelper()
+        if requiresPreparation, let error = result.contentKeyError { throw error }
         let directory = Self.cache
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        // Any files from interrupted requests also count until actually removed.
-        for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            do { try manager.removeItem(at: file) } catch CocoaError.fileNoSuchFile { continue }
+        // The currently playing file must stay readable while we prepare its successor.
+        let budget = budget - usage()
+        guard budget > 0, stream.size < budget else { throw PlayerError.diskLimit }
+        if prefetch && requiresPreparation && stream.size > budget / 2 {
+            throw PlayerError.diskLimit
         }
         let input = directory.appending(path: UUID().uuidString + ".part")
         let output = directory.appending(path: UUID().uuidString + ".mp4")
@@ -106,7 +106,12 @@ actor Media {
                 let size = try await downloadVideo(from: url, to: input, budget: budget, expected: stream.size, attempt: attempt, progress: progress)
                 guard size < budget else { throw PlayerError.diskLimit }
                 try Task.checkCancellation()
-                try await prepare(helper: helper, input: input, output: output, key: key, remaining: budget - size, attempt: attempt)
+                if requiresPreparation {
+                    guard let key = result.contentKey?.key, !key.isEmpty else { throw PlayerError.unavailable }
+                    try await prepare(helper: playerHelper(), input: input, output: output, key: key, remaining: budget - size, attempt: attempt)
+                } else {
+                    try manager.moveItem(at: input, to: output)
+                }
                 try Task.checkCancellation()
                 return Movie(url: output, definition: definition)
             } catch {

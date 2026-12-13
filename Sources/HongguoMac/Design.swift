@@ -17,6 +17,7 @@ extension SectionID {
         case .home: "house.fill"
         case .charts: "chart.bar.fill"
         case .saved: "bookmark.fill"
+        case .collections: "rectangle.stack.fill"
         case .recent: "clock.arrow.circlepath"
         }
     }

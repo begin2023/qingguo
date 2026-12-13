@@ -17,7 +17,7 @@ struct ProgressRecord: Codable {
 }
 
 enum SectionID: String, CaseIterable {
-    case home = "精选", charts = "排行榜", saved = "我的收藏", recent = "观看历史"
+    case home = "精选", charts = "排行榜", saved = "我的收藏", collections = "我的系列", recent = "观看历史"
 }
 
 enum Chart: String, CaseIterable {
@@ -44,9 +44,14 @@ final class Library {
     var selected: Drama?
     var favorites: [Drama] = []
     var history: [ProgressRecord] = []
+    private(set) var follows: [Album] = []
 
     init(client: OpenhongguoClient) {
         self.client = client
+        if let data = UserDefaults.standard.data(forKey: "followedAlbums") {
+            do { follows = try JSONDecoder().decode([Album].self, from: data) }
+            catch { Diagnostics.record("albums.decode.failed", error: error) }
+        }
         if let data = UserDefaults.standard.data(forKey: "favorites") {
             do { favorites = try JSONDecoder().decode([Drama].self, from: data) }
             catch { Diagnostics.record("favorites.decode.failed", error: error) }
@@ -58,6 +63,18 @@ final class Library {
     }
 
     func isSaved(_ drama: Drama) -> Bool { favorites.contains { $0.id == drama.id } }
+
+    func setFollowed(_ album: Album, enabled: Bool) {
+        var updated = follows
+        if let index = updated.firstIndex(where: { $0.libraryID == album.libraryID }) {
+            if enabled { updated[index] = album }
+            else { updated.remove(at: index) }
+        } else if enabled { updated.insert(album, at: 0) }
+        do {
+            UserDefaults.standard.set(try JSONEncoder().encode(updated), forKey: "followedAlbums")
+            follows = updated
+        } catch { Diagnostics.record("albums.save.failed", error: error) }
+    }
 
     func toggle(_ drama: Drama) {
         if isSaved(drama) { favorites.removeAll { $0.id == drama.id } }

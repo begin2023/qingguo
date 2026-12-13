@@ -25,6 +25,7 @@ struct Preferences: View {
     @AppStorage("memoryMB") private var memory = Limits.memory
     @AppStorage("diskMB") private var disk = Limits.disk
     @AppStorage("quality") private var quality = Limits.quality
+    @AppStorage("preload") private var preload = true
     @AppStorage("autoplay") private var autoplay = true
     @ViewState private var imageBytes = 0
     @ViewState private var videoBytes = 0
@@ -82,9 +83,10 @@ struct Preferences: View {
                 }
                 Divider()
                 HStack {
-                    Text("自动播放下一集")
+                    Toggle("自动播放下一集", isOn: $autoplay).toggleStyle(.switch).controlSize(.small)
                     Spacer()
-                    Toggle("自动播放下一集", isOn: $autoplay).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    Toggle("预缓存下一集", isOn: $preload).toggleStyle(.switch).controlSize(.small)
+                        .help("最多提前缓存一集，与当前集共用播放临时文件上限")
                 }
             }
             section("缓存", icon: "internaldrive.fill") {
