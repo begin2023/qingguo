@@ -130,6 +130,6 @@ struct LocalVideo: Identifiable, Equatable, Sendable {
 
     var id: String { url.standardizedFileURL.path }
     var thumbnailID: String {
-        "\(id)|\(identity.size)|\(Int64((identity.modifiedAt * 1000).rounded()))"
+        "v2|\(id)|\(identity.size)|\(Int64((identity.modifiedAt * 1000).rounded()))"
     }
 }

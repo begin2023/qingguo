@@ -288,7 +288,7 @@ actor LocalThumbnailStore {
         let position = duration.isFinite && duration > 0 ? min(duration * 0.1, 5) : 0
         let generator = ImageGenerator(asset: asset)
         generator.value.appliesPreferredTrackTransform = true
-        generator.value.maximumSize = CGSize(width: 320, height: 180)
+        generator.value.maximumSize = CGSize(width: 360, height: 480)
         generator.value.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
         generator.value.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
         let (image, _) = try await withTaskCancellationHandler {

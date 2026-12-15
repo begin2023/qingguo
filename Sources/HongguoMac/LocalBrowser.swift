@@ -179,6 +179,10 @@ struct LocalVideoList: View {
         return file.identity.size.formatted(.byteCount(style: .file))
     }
 
+    private func displayName(for file: LocalVideo) -> String {
+        file.url.lastPathComponent.replacingOccurrences(of: "_", with: " ")
+    }
+
     var body: some View {
         let currentID = playlist.current.flatMap { index in
             playlist.files.indices.contains(index) ? playlist.files[index].id : nil
@@ -225,8 +229,8 @@ struct LocalVideoList: View {
             VStack(alignment: .leading, spacing: 7) {
                 LocalVideoThumbnail(video: file, active: active, progress: progress,
                                     loadsImage: loadsThumbnails)
-                Text(file.url.lastPathComponent)
-                    .font(.system(size: 13, weight: .semibold))
+                Text(displayName(for: file))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .multilineTextAlignment(.leading)
@@ -237,6 +241,7 @@ struct LocalVideoList: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
             .foregroundStyle(active ? Color.coral : Color.primary)
             .background(active ? Color.coral.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 12))
