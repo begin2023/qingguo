@@ -4,6 +4,7 @@ struct LocalBrowser: View {
     let playlist: LocalPlaylist
     let openFiles: () -> Void
     let openFolder: () -> Void
+    let isActive: Bool
     @ViewState private var confirmingClear = false
 
     var body: some View {
@@ -45,11 +46,16 @@ struct LocalBrowser: View {
                 } else {
                     HStack(spacing: 12) {
                         Text(playlist.folder?.lastPathComponent ?? "播放列表").font(.title3.bold()).lineLimit(1)
-                        Text(playlist.hasMore ? "已载入 \(playlist.files.count) 个" : "共 \(playlist.files.count) 个")
+                        if playlist.isLoading {
+                            ProgressView().controlSize(.small)
+                                .help("正在更新视频列表")
+                                .accessibilityLabel("正在更新视频列表")
+                        }
+                        Text("共 \(playlist.files.count) 个")
                             .foregroundStyle(.secondary).fixedSize()
                         Spacer()
                         if let index = playlist.lastPlayedIndex {
-                            let completed = playlist.progress(for: playlist.files[index])?.completed == true
+                            let completed = playlist.progress(for: playlist.files[index].url)?.completed == true
                             Button { playlist.current = index } label: {
                                 Label(completed ? "重新播放" : "继续播放", systemImage: "play.fill")
                                     .font(.system(size: 13, weight: .semibold))
@@ -64,7 +70,7 @@ struct LocalBrowser: View {
                             .accessibilityLabel("清空播放列表")
                     }
                 }
-                LocalVideoList(playlist: playlist)
+                LocalVideoList(playlist: playlist, loadsThumbnails: isActive)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -88,21 +94,18 @@ struct LocalBrowser: View {
 
 struct LocalVideoList: View {
     let playlist: LocalPlaylist
+    var loadsThumbnails = true
 
     var body: some View {
+        let currentID = playlist.current.flatMap { index in
+            playlist.files.indices.contains(index) ? playlist.files[index].id : nil
+        }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 4) {
-                    ForEach(playlist.files.indices, id: \.self) { index in
-                        row(index: index, file: playlist.files[index])
-                    }
-                    if playlist.isLoading {
-                        ProgressView().controlSize(.small).padding()
-                    } else if playlist.hasMore {
-                        Button("载入更多") { playlist.loadMore() }.padding()
-                            .onScrollVisibilityChange { visible in
-                                if visible { playlist.loadMore() }
-                            }
+                    ForEach(playlist.files) { file in
+                        row(file: file, active: file.id == currentID)
+                            .id(file.id)
                     }
                     if playlist.skipped {
                         Text("已跳过无法读取的项目").foregroundStyle(.secondary)
@@ -110,34 +113,39 @@ struct LocalVideoList: View {
                 }
             }
             .onChange(of: playlist.current, initial: true) {
-                if let current = playlist.current { proxy.scrollTo(current, anchor: .center) }
+                if let current = playlist.current, playlist.files.indices.contains(current) {
+                    proxy.scrollTo(playlist.files[current].id, anchor: .center)
+                }
             }
         }
     }
 
-    private func row(index: Int, file: URL) -> some View {
-        let active = playlist.current == index
-        let progress = playlist.progress(for: file)
+    private func row(file: LocalVideo, active: Bool) -> some View {
+        let progress = playlist.progress(for: file.url)
         let status: String = {
             if progress?.completed == true { return "已看完" }
             if let progress, progress.seconds > 1 {
                 return String(format: "看到 %02d:%02d", Int(progress.seconds) / 60, Int(progress.seconds) % 60)
             }
-            return file.deletingLastPathComponent().lastPathComponent
+            return file.url.deletingLastPathComponent().lastPathComponent
         }()
-        return Button { playlist.current = index } label: {
+        return Button {
+            guard let index = playlist.files.firstIndex(where: { $0.id == file.id }) else { return }
+            playlist.current = index
+        } label: {
             HStack(spacing: 12) {
-                Image(systemName: active ? "play.fill" : "film").frame(width: 18)
+                LocalVideoThumbnail(video: file, active: active, progress: progress,
+                                    loadsImage: loadsThumbnails)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(file.lastPathComponent).font(.headline)
+                    Text(file.url.lastPathComponent).font(.headline)
                     Text(status).font(.caption).foregroundStyle(.secondary)
                 }.lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12).frame(height: 56)
+            .padding(.horizontal, 10).frame(height: 70)
             .foregroundStyle(active ? Color.coral : Color.primary)
             .background(active ? Color.coral.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
-        }.buttonStyle(HoverStyle()).help(file.path)
+        }.buttonStyle(HoverStyle()).help(file.url.path)
     }
 }

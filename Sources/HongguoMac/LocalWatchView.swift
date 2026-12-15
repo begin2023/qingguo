@@ -20,7 +20,7 @@ struct LocalWatchView: View {
     @ViewState private var loadedFile: URL?
     @FocusState private var retryFocused: Bool
 
-    private var file: URL { playlist.files[index] }
+    private var file: URL { playlist.files[index].url }
     private var previous: (() -> Void)? {
         guard index > 0 else { return nil }
         return { playlist.current = index - 1 }
@@ -37,7 +37,7 @@ struct LocalWatchView: View {
                 video
                     .environment(\.colorScheme, .dark)
                     .clipShape(RoundedRectangle(cornerRadius: window.fullscreen ? 0 : 16))
-                if showList && !window.fullscreen && (playlist.files.count > 1 || playlist.hasMore) {
+                if showList && !window.fullscreen && playlist.files.count > 1 {
                     VStack(spacing: 14) {
                         HStack {
                             Text("播放列表").font(.title3.bold())
@@ -55,8 +55,7 @@ struct LocalWatchView: View {
             }.padding([.horizontal, .bottom], window.fullscreen ? 0 : 24)
         }
         .ignoresSafeArea()
-        .onChange(of: index, initial: true) {
-            if next == nil { playlist.loadMore() }
+        .onChange(of: file, initial: true) {
             play()
         }
         .onChange(of: playlist.files.count) {
@@ -84,7 +83,7 @@ struct LocalWatchView: View {
             }.buttonStyle(HoverStyle()).help("返回本地播放（Esc）").accessibilityLabel("返回")
             Text(file.lastPathComponent).font(.system(size: 17, weight: .bold)).lineLimit(1).truncationMode(.middle)
             Spacer()
-            if playlist.files.count > 1 || playlist.hasMore {
+            if playlist.files.count > 1 {
                 Button { showList.toggle() } label: {
                     Label(showList ? "收起列表" : "展开列表", systemImage: "sidebar.right")
                         .padding(.horizontal, 12).frame(height: 34).background(.primary.opacity(0.06), in: Capsule())

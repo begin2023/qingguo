@@ -33,7 +33,10 @@ struct HongguoApp: App {
             .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
             .preferredColorScheme(appearance.scheme)
             .tint(.coral)
-            .task(id: memory) { await PosterCache.shared.resize(megabytes: memory) }
+            .task(id: memory) {
+                await PosterCache.shared.resize(megabytes: memory)
+                await LocalThumbnailStore.shared.resize(megabytes: memory)
+            }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                 Diagnostics.record("app.terminate")
                 Diagnostics.flush()
@@ -58,6 +61,7 @@ struct HongguoApp: App {
         catch { Diagnostics.record("cache.cleanup.failed", error: error) }
         URLCache.shared.removeAllCachedResponses()
         URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+        Task(priority: .utility) { await LocalThumbnailStore.shared.trimDisk() }
         do {
             let options = ClientOptions(logger: { Diagnostics.record("sdk", ["message": $0]) })
             library = Library(client: try .create(options: options))
@@ -96,7 +100,8 @@ struct Browser: View {
                     if section == .local && query.isEmpty {
                         LocalBrowser(playlist: local,
                                      openFiles: { chooseLocal(folder: false) },
-                                     openFolder: { chooseLocal(folder: true) })
+                                     openFolder: { chooseLocal(folder: true) },
+                                     isActive: !watching)
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 22) {

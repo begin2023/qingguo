@@ -21,26 +21,25 @@ final class LocalPlaylist {
 
     private let store: LocalPlaybackStore
     private var state: LocalPlaybackState
-    private var directory: VideoDirectory?
     private var loading: Task<Void, Never>?
+    private var scanToken: UUID?
     private var restoreTask: Task<Void, Never>?
     private(set) var folder: URL?
-    private(set) var files: [URL] = []
+    private(set) var files: [LocalVideo] = []
     private(set) var skipped = false
     private(set) var lastPlayedPath: String?
     private(set) var session = UUID()
     var current: Int? {
         didSet {
             guard let current, files.indices.contains(current) else { return }
-            lastPlayedPath = files[current].path
-            persistPlaylist()
+            lastPlayedPath = files[current].url.path
+            persistPlayback()
         }
     }
-    var hasMore: Bool { directory != nil }
     var isLoading: Bool { loading != nil }
     var lastPlayedIndex: Int? {
         guard let lastPlayedPath else { return nil }
-        return files.firstIndex { $0.path == lastPlayedPath }
+        return files.firstIndex { $0.url.path == lastPlayedPath }
     }
 
     init() {
@@ -48,6 +47,7 @@ final class LocalPlaylist {
         let state = store.load()
         self.store = store
         self.state = state
+        lastPlayedPath = state.lastPlayedPath ?? state.playlist?.lastPlayedPath
         if let snapshot = state.playlist {
             restoreTask = Task { [weak self] in
                 await self?.restore(snapshot)
@@ -58,56 +58,47 @@ final class LocalPlaylist {
     func open(files: [URL] = [], folder: URL? = nil) {
         restoreTask?.cancel()
         restoreTask = nil
-        loading?.cancel()
-        loading = nil
+        cancelScan()
         skipped = false
         session = UUID()
         self.folder = folder
-        directory = folder.map(VideoDirectory.init)
+
+        if let folder {
+            self.files = []
+            current = nil
+            lastPlayedPath = nil
+            persistIndex()
+            persistPlayback()
+            scan(folder)
+            return
+        }
+
         var seen = Set<String>()
-        self.files = files.filter { seen.insert($0.standardizedFileURL.path).inserted }
-            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-        current = self.files.indices.first
-        lastPlayedPath = current.map { self.files[$0].path }
-        persistPlaylist()
-        loadMore()
+        let direct = files.compactMap { url -> LocalVideo? in
+            let path = url.standardizedFileURL.path
+            guard seen.insert(path).inserted, let identity = LocalFileIdentity.read(url) else { return nil }
+            return LocalVideo(url: url, identity: identity)
+        }.sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+        self.files = direct
+        lastPlayedPath = direct.first?.url.path
+        current = direct.indices.first
+        persistIndex()
+        persistPlayback()
     }
 
     func clear() {
         restoreTask?.cancel()
         restoreTask = nil
-        loading?.cancel()
-        loading = nil
-        directory = nil
+        cancelScan()
         session = UUID()
         folder = nil
         files = []
         current = nil
         skipped = false
         lastPlayedPath = nil
-        persistPlaylist()
-    }
-
-    func loadMore() {
-        guard let directory, loading == nil else { return }
-        loading = Task { [weak self] in
-            do {
-                let page = try await directory.nextPage()
-                guard let self, !Task.isCancelled else { return }
-                var seen = Set(files.map(\.standardizedFileURL.path))
-                files.append(contentsOf: page.files.filter {
-                    seen.insert($0.standardizedFileURL.path).inserted && FileManager.default.fileExists(atPath: $0.path)
-                })
-                skipped = skipped || page.skipped
-                if !page.more { self.directory = nil }
-                persistPlaylist()
-            } catch {
-                guard let self, !Task.isCancelled else { return }
-                skipped = true
-                self.directory = nil
-            }
-            self?.loading = nil
-        }
+        state.playlist = nil
+        store.savePlaylist(nil)
+        persistPlayback()
     }
 
     func progress(for url: URL) -> LocalVideoProgress? {
@@ -119,7 +110,7 @@ final class LocalPlaylist {
         guard let saved = state.progress[key], let identity = LocalFileIdentity.read(url) else { return nil }
         guard saved.size == identity.size, abs(saved.modifiedAt - identity.modifiedAt) < 0.001 else {
             state.progress.removeValue(forKey: key)
-            store.save(state)
+            store.savePlayback(state)
             return nil
         }
         return saved
@@ -150,21 +141,69 @@ final class LocalPlaylist {
             let keep = state.progress.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(500)
             state.progress = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
         }
-        store.save(state)
+        store.savePlayback(state)
     }
 
-    private func persistPlaylist() {
-        state.playlist = LocalPlaylistSnapshot(
+    private func persistIndex() {
+        let snapshot = LocalPlaylistSnapshot(
             folderPath: folder?.path,
-            filePaths: files.map(\.path),
-            lastPlayedPath: lastPlayedPath
+            filePaths: files.map { $0.url.path }
         )
-        store.save(state)
+        state.playlist = snapshot
+        store.savePlaylist(snapshot)
+    }
+
+    private func persistPlayback() {
+        state.lastPlayedPath = lastPlayedPath
+        store.savePlayback(state)
+    }
+
+    private func cancelScan() {
+        loading?.cancel()
+        loading = nil
+        scanToken = nil
+    }
+
+    private func scan(_ folder: URL) {
+        loading?.cancel()
+        let token = UUID()
+        let session = session
+        let directory = VideoDirectory(root: folder)
+        scanToken = token
+        loading = Task { [weak self] in
+            let result: VideoDirectory.Scan?
+            do {
+                result = try await directory.scanAll()
+            } catch {
+                guard !Task.isCancelled else { return }
+                result = nil
+            }
+            guard let self, !Task.isCancelled, self.scanToken == token, self.session == session else { return }
+            if let result {
+                let activePath = current.flatMap { files.indices.contains($0) ? files[$0].url.path : nil }
+                files = result.files
+                skipped = result.skipped
+                if let activePath {
+                    current = result.files.firstIndex { $0.url.path == activePath }
+                } else {
+                    current = nil
+                }
+                if let lastPlayedPath, !result.files.contains(where: { $0.url.path == lastPlayedPath }) {
+                    self.lastPlayedPath = nil
+                    persistPlayback()
+                }
+                persistIndex()
+            } else {
+                skipped = true
+            }
+            loading = nil
+            scanToken = nil
+        }
     }
 
     private struct RestoredPlaylist: Sendable {
         let folder: URL?
-        let files: [URL]
+        let files: [LocalVideo]
         let lastPlayedPath: String?
         let progress: [String: LocalVideoProgress]
         let progressChanged: Bool
@@ -173,29 +212,38 @@ final class LocalPlaylist {
 
     private func restore(_ snapshot: LocalPlaylistSnapshot) async {
         let savedProgress = state.progress
-        let restored = await Task.detached(priority: .utility) {
+        let savedLastPlayed = state.lastPlayedPath ?? snapshot.lastPlayedPath
+        let validation = Task.detached(priority: .utility) { () throws -> RestoredPlaylist in
             let manager = FileManager.default
             var folder: URL?
             if let path = snapshot.folderPath {
+                try Task.checkCancellation()
                 var isDirectory: ObjCBool = false
                 if manager.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue {
                     folder = URL(filePath: path, directoryHint: .isDirectory)
                 }
             }
             var seen = Set<String>()
-            var files: [URL] = []
+            var files: [LocalVideo] = []
             for path in snapshot.filePaths {
+                try Task.checkCancellation()
                 var isDirectory: ObjCBool = false
-                guard manager.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else { continue }
+                guard manager.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue,
+                      let identity = LocalFileIdentity.read(URL(filePath: path, directoryHint: .notDirectory)) else { continue }
                 let url = URL(filePath: path, directoryHint: .notDirectory)
-                if seen.insert(url.standardizedFileURL.path).inserted { files.append(url) }
+                if seen.insert(url.standardizedFileURL.path).inserted {
+                    files.append(LocalVideo(url: url, identity: identity))
+                }
             }
-            let lastPlayed = snapshot.lastPlayedPath.flatMap { path in files.first { $0.path == path }?.path }
+            let lastPlayed = savedLastPlayed.flatMap { path in
+                files.first { $0.url.path == path }?.url.path
+            }
             let cleaned = folder?.path != snapshot.folderPath
                 || files.count != snapshot.filePaths.count
-                || lastPlayed != snapshot.lastPlayedPath
+                || lastPlayed != savedLastPlayed
             var progress: [String: LocalVideoProgress] = [:]
             for (key, saved) in savedProgress {
+                try Task.checkCancellation()
                 let url = URL(filePath: key, directoryHint: .notDirectory)
                 if let identity = LocalFileIdentity.read(url),
                    identity.size == saved.size,
@@ -207,17 +255,29 @@ final class LocalPlaylist {
                 folder: folder, files: files, lastPlayedPath: lastPlayed, progress: progress,
                 progressChanged: progress.count != savedProgress.count, cleaned: cleaned
             )
-        }.value
+        }
+        let restored: RestoredPlaylist
+        do {
+            restored = try await withTaskCancellationHandler {
+                try await validation.value
+            } onCancel: {
+                validation.cancel()
+            }
+        } catch {
+            return
+        }
         guard !Task.isCancelled else { return }
         restoreTask = nil
         folder = restored.folder
         files = restored.files
         lastPlayedPath = restored.lastPlayedPath
         if restored.progressChanged { state.progress = restored.progress }
-        if let folder { directory = VideoDirectory(root: folder) }
-        if restored.cleaned { persistPlaylist() }
-        else if restored.progressChanged { store.save(state) }
-        if folder != nil { loadMore() }
+        if restored.cleaned {
+            persistIndex()
+            persistPlayback()
+        } else if restored.progressChanged {
+            store.savePlayback(state)
+        }
+        if let folder { scan(folder) }
     }
-
 }
