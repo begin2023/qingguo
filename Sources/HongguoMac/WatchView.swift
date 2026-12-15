@@ -24,6 +24,8 @@ struct WatchView: View {
     @AppStorage("diskMB") private var disk = Limits.disk
     @AppStorage("autoplay") private var autoplay = true
     @AppStorage("playbackRate") private var playbackRate = PlaybackRate.normal.rawValue
+    @AppStorage("volume") private var volume = 1.0
+    @AppStorage("muted") private var muted = false
 
     @ViewState private var ended = false
     @ViewState private var ready = false
@@ -35,8 +37,14 @@ struct WatchView: View {
     @ViewState private var lastState: AVPlayer.TimeControlStatus?
     @ViewState private var showingHeaderQuality = false
 
+    private var currentAvailableQuality: Int? {
+        if quality <= 0 { return available.first }
+        return available.first { $0 <= quality } ?? available.last
+    }
+
     private var lowerQuality: Int? {
-        available.drop(while: { $0 > quality }).dropFirst().first
+        guard let current = currentAvailableQuality else { return nil }
+        return available.first { $0 < current }
     }
 
     private var previous: Episode? {
@@ -59,15 +67,17 @@ struct WatchView: View {
                     if let failure {
                         PlaybackFailure(message: failure, attempt: request, retry: { reload("retry") },
                                         lowerQuality: lowerQuality,
-                                        switchQuality: { quality = $0 }, episodes: episodes, current: current, select: select)
+                                        switchQuality: { quality = $0 }, episodes: episodes, current: current,
+                                        progress: library.progress(drama), select: select)
                     } else if let movie, ready {
                         let online = VideoControls.Online(seriesID: drama.id, preloadStatus: upcoming?.status ?? "",
                                                           definition: movie.definition, resolutions: available,
-                                                          episodes: episodes, current: current, select: select, quality: $quality)
+                                                          episodes: episodes, current: current,
+                                                          progress: library.progress(drama), select: select, quality: $quality)
                         VideoControls(player: player, attempt: request, online: online,
                                       previous: previous.map { episode in { select(episode) } },
                                       next: next.map { episode in { select(episode) } }, ended: $ended, mode: $mode,
-                                      playbackRate: $playbackRate)
+                                      playbackRate: $playbackRate, volume: $volume, muted: $muted)
                         if buffering { ProgressView("正在缓冲").allowsHitTesting(false) }
                     } else {
                         VStack(spacing: 16) {
@@ -112,11 +122,20 @@ struct WatchView: View {
         .onChange(of: playbackRate) {
             player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
         }
+        .onChange(of: volume) {
+            player.volume = Float(volume)
+        }
+        .onChange(of: muted) {
+            player.isMuted = muted
+        }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { notification in
             guard let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
             Diagnostics.record("player.ended", attempt: request)
+            if let current {
+                let duration = item.duration.seconds.isFinite ? item.duration.seconds : Double(length)
+                library.markCompleted(drama, episode: current.number, duration: duration)
+            }
             ended = true
-            save()
             if autoplay, let next {
                 Diagnostics.record("player.autoplay", attempt: request, ["next": String(next.number)])
                 select(next)
@@ -170,7 +189,8 @@ struct WatchView: View {
             if movie == nil && !available.isEmpty {
                 Button { showingHeaderQuality.toggle() } label: {
                     HStack(spacing: 4) {
-                        Text("\(quality)p").font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        Text(quality <= 0 ? "最高" : "\(quality)p")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
                     }
                     .padding(.horizontal, 10).frame(height: 34)
@@ -180,7 +200,7 @@ struct WatchView: View {
                     .popover(isPresented: $showingHeaderQuality, arrowEdge: .bottom) {
                         PlayerOptionPanel(
                             options: available,
-                            selection: quality,
+                            selection: quality <= 0 ? available.first ?? 0 : quality,
                             title: { "\(String($0))p" },
                             help: { "切换到 \(String($0))p" }
                         ) { value in
@@ -234,7 +254,7 @@ struct WatchView: View {
                     AppSwitch(isOn: $autoplay, label: "自动连播")
                 }
             }
-            EpisodePicker(episodes: episodes, current: current, select: select)
+            EpisodePicker(episodes: episodes, current: current, progress: library.progress(drama), select: select)
         }
     }
 
@@ -269,7 +289,7 @@ struct WatchView: View {
                 let page = try await library.client.listEpisodes(drama.id)
                 try check(attempt)
                 episodes = page.items.sorted { $0.number < $1.number }
-                current = episodes.first { $0.playable && $0.number == record?.episode } ?? episodes.first(where: \.playable)
+                current = library.resumeEpisode(in: episodes, for: drama)
                 Diagnostics.record("episodes.loaded", attempt: attempt, ["count": String(episodes.count)])
             }
             guard let current else { throw PlayerError.unavailable }
@@ -321,7 +341,16 @@ struct WatchView: View {
             }
             guard item.status == .readyToPlay else { throw item.error ?? PlayerError.invalidVideo }
             let duration = item.duration.seconds.isFinite ? item.duration.seconds : Double(length)
-            if let record, record.episode == current.number, record.seconds > 1, record.seconds + 2 < duration {
+            if let record, record.episode == current.number, !record.completedEpisodes.contains(current.number),
+               record.seconds > 1, record.seconds + 2 >= duration {
+                library.markCompleted(drama, episode: current.number, duration: duration)
+                if let next {
+                    select(next)
+                    return
+                }
+            }
+            if let record, record.episode == current.number, !record.completedEpisodes.contains(current.number),
+               record.seconds > 1, record.seconds + 2 < duration {
                 stage = "resume"
                 let completed = await player.seek(to: CMTime(seconds: record.seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
                 try check(attempt)
@@ -331,6 +360,8 @@ struct WatchView: View {
             lastProgress = .now
             lastPosition = player.currentTime().seconds
             player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
+            player.volume = Float(volume)
+            player.isMuted = muted
             if !resumePaused { player.play() }
             Diagnostics.record("player.ready", attempt: attempt, ["elapsed": started.duration(to: .now).description,
                 "duration": String(duration), "paused": String(resumePaused), "size": NSStringFromSize(item.presentationSize)])
@@ -382,7 +413,11 @@ struct WatchView: View {
         if ready, let current {
             let seconds = player.currentTime().seconds
             let position = seconds.isFinite && seconds > 0 ? seconds : lastPosition
-            if position.isFinite && position > 0 { library.record(drama, episode: current.number, seconds: position) }
+            let duration = player.currentItem?.duration.seconds ?? Double(length)
+            if position.isFinite && position > 0 {
+                library.record(drama, episode: current.number, seconds: position,
+                               duration: duration.isFinite ? duration : 0)
+            }
             ready = false
         }
         stop()
@@ -392,9 +427,13 @@ struct WatchView: View {
     private func save() {
         guard ready, let current, player.currentItem?.status == .readyToPlay else { return }
         let seconds = player.currentTime().seconds
+        let duration = player.currentItem?.duration.seconds ?? Double(length)
         let last = library.progress(drama)
-        if last?.episode == current.number && last?.seconds == seconds { return }
-        if seconds.isFinite { library.record(drama, episode: current.number, seconds: max(seconds, 0)) }
+        if last?.episode == current.number, last?.seconds == seconds, last?.duration == duration { return }
+        if seconds.isFinite {
+            library.record(drama, episode: current.number, seconds: max(seconds, 0),
+                           duration: duration.isFinite ? duration : 0)
+        }
     }
 
     private func discardPreload() {

@@ -40,6 +40,7 @@ extension Playback {
 
     func preferredStream(_ quality: Int) -> Openhongguo.Stream? {
         let candidates = compatible.sorted { $0.resolution > $1.resolution }
+        if quality <= 0 { return candidates.first }
         return candidates.first { $0.resolution <= quality } ?? candidates.last
     }
 }

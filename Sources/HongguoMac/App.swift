@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import Openhongguo
 
@@ -11,6 +12,7 @@ extension Color {
 
 @main
 struct HongguoApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage("memoryMB") private var memory = Limits.memory
     @ViewState private var library: Library?
@@ -40,7 +42,10 @@ struct HongguoApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 812)
         .windowResizability(.contentMinSize)
-        .commands { PlaybackCommands() }
+        .commands {
+            PlaybackCommands()
+            OpenCommands()
+        }
         Settings { Preferences() }
     }
 
@@ -67,6 +72,7 @@ struct HongguoApp: App {
 struct Browser: View {
     @ViewState private var window = WindowState()
     @ViewState private var local = LocalPlaylist()
+    @ViewState private var opener = OpenCoordinator.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(Library.self) private var library
     @ViewState private var section = SectionID.home
@@ -74,6 +80,10 @@ struct Browser: View {
     @ViewState private var input = ""
     @ViewState private var query = ""
     @ViewState private var refreshID = UUID()
+    @ViewState private var confirmingHistoryClear = false
+    @ViewState private var historyUndo: [ProgressRecord]?
+    @ViewState private var historyUndoToken = UUID()
+    @ViewState private var dropTargeted = false
     @FocusState private var searching: Bool
 
     var body: some View {
@@ -84,7 +94,9 @@ struct Browser: View {
                 VStack(spacing: 0) {
                     header
                     if section == .local && query.isEmpty {
-                        LocalBrowser(playlist: local)
+                        LocalBrowser(playlist: local,
+                                     openFiles: { chooseLocal(folder: false) },
+                                     openFolder: { chooseLocal(folder: true) })
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 22) {
@@ -99,10 +111,12 @@ struct Browser: View {
             }
             .opacity(watching ? 0 : 1)
             .disabled(watching)
+            .accessibilityHidden(watching)
             if let drama = library.selected {
                 WatchView(drama: drama).id(drama.id)
             } else if let index = local.current {
                 LocalWatchView(playlist: local, index: index)
+                    .id(local.session)
             }
         }
         .background((scheme == .dark ? Color.canvas : Color(white: 0.995)).ignoresSafeArea())
@@ -110,6 +124,26 @@ struct Browser: View {
         .environment(window)
         .ignoresSafeArea(.container, edges: .top)
         .buttonStyle(.plain)
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 22).strokeBorder(Color.coral, lineWidth: 3).padding(10)
+                    .overlay {
+                        Label("松开以打开视频", systemImage: "play.rectangle.fill")
+                            .font(.headline).padding(.horizontal, 18).frame(height: 42)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !urls.isEmpty else { return false }
+            openLocal(urls)
+            return true
+        } isTargeted: { dropTargeted = $0 }
+        .onAppear { consumeOpenRequest() }
+        .onChange(of: opener.requestID) { consumeOpenRequest() }
+        .onReceive(NotificationCenter.default.publisher(for: .chooseLocalFiles)) { _ in chooseLocal(folder: false) }
+        .onReceive(NotificationCenter.default.publisher(for: .chooseLocalFolder)) { _ in chooseLocal(folder: true) }
         .onExitCommand {
             if window.fullscreen { window.toggleFullscreen() }
             else if local.current != nil { local.current = nil }
@@ -239,9 +273,28 @@ struct Browser: View {
             case .saved, .recent:
                 let saved = section == .saved
                 HStack {
-                    Spacer()
-                    if !saved && !library.history.isEmpty {
-                        Button("清空历史") { library.history = []; library.saveHistory() }.foregroundStyle(.secondary)
+                    if !saved && confirmingHistoryClear {
+                        Text("确定清空全部观看记录？").font(.system(size: 13, weight: .semibold))
+                        Spacer()
+                        Button("取消") { confirmingHistoryClear = false }.buttonStyle(.appSecondary)
+                        Button { clearHistory() } label: {
+                            Text("清空").font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 14).frame(height: 34)
+                                .foregroundStyle(.white).background(Color.coral, in: Capsule())
+                        }
+                    } else {
+                        if !saved, historyUndo != nil {
+                            Button {
+                                if let snapshot = historyUndo { library.restoreHistory(snapshot) }
+                                historyUndo = nil
+                            } label: {
+                                Label("撤销清空", systemImage: "arrow.uturn.backward")
+                            }.foregroundStyle(Color.coral)
+                        }
+                        Spacer()
+                        if !saved && !library.history.isEmpty {
+                            Button("清空历史") { confirmingHistoryClear = true }.foregroundStyle(.secondary)
+                        }
                     }
                 }
                 let dramas = saved ? library.favorites : library.history.map(\.drama)
@@ -251,6 +304,56 @@ struct Browser: View {
                 } else {
                     DramaGrid(items: dramas, showProgress: !saved)
                 }
+            }
+        }
+    }
+
+    private func clearHistory() {
+        let snapshot = library.clearHistory()
+        confirmingHistoryClear = false
+        historyUndo = snapshot
+        let token = UUID()
+        historyUndoToken = token
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(10))
+            if historyUndoToken == token { historyUndo = nil }
+        }
+    }
+
+    private func consumeOpenRequest() {
+        guard let urls = opener.take() else { return }
+        openLocal(urls)
+    }
+
+    private func openLocal(_ urls: [URL]) {
+        let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let folders = existing.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        let files = existing.filter { !folders.contains($0) && LocalPlaylist.supports($0) }
+        if let folder = folders.first {
+            local.open(folder: folder)
+        } else if !files.isEmpty {
+            local.open(files: files)
+        } else {
+            return
+        }
+        library.selected = nil
+        resetSearch()
+        section = .local
+    }
+
+    private func chooseLocal(folder: Bool) {
+        guard let window = window.window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = folder
+        panel.canChooseFiles = !folder
+        panel.allowsMultipleSelection = !folder
+        if !folder { panel.allowedContentTypes = LocalPlaylist.videoTypes }
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK else { return }
+            let urls = panel.urls
+            Task { @MainActor in
+                if folder, let url = urls.first { openLocal([url]) }
+                else { openLocal(urls) }
             }
         }
     }
@@ -271,7 +374,7 @@ struct Retry: View {
     var body: some View {
         VStack(spacing: 14) {
             Text(message).foregroundStyle(.secondary)
-            Button("重试", action: action).buttonStyle(.appSecondary)
+            Button("重试", action: action).buttonStyle(.appSecondary).keyboardShortcut(.defaultAction)
         }.frame(maxWidth: .infinity, minHeight: 155)
     }
 }

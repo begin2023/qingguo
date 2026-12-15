@@ -5,7 +5,7 @@ enum Limits {
     static let mb = 1_000_000
     static let memory = 32
     static let disk = 512
-    static let quality = 1080
+    static let quality = 0
 }
 
 enum Appearance: String, CaseIterable {
@@ -71,13 +71,13 @@ struct Preferences: View {
                     Text("首选清晰度")
                     Spacer()
                     AppSegmentedControl(
-                        options: [1080, 720, 540, 480, 360],
+                        options: [0, 1080, 720, 540, 480, 360],
                         selection: quality,
-                        title: { "\(String($0))p" },
-                        itemWidth: 58,
+                        title: { $0 == 0 ? "最高" : "\(String($0))p" },
+                        itemWidth: 52,
                         height: 29
                     ) { quality = $0 }
-                        .help("优先播放所选清晰度，缺少该档位时优先向下匹配")
+                        .help("最高会自动选择服务端提供的最高清晰度；固定档位在缺少时向下匹配")
                 }
                 Divider()
                 HStack {

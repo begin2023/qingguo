@@ -14,8 +14,13 @@ struct VideoControls: View {
         let resolutions: [Int]
         let episodes: [Episode]
         let current: Episode?
+        let progress: ProgressRecord?
         let select: (Episode) -> Void
         @Binding var quality: Int
+
+        var currentQuality: Int {
+            Int(definition.prefix(while: \.isNumber)) ?? (quality > 0 ? quality : resolutions.first ?? 0)
+        }
     }
 
     let player: AVPlayer
@@ -26,11 +31,11 @@ struct VideoControls: View {
     @Binding var ended: Bool
     @Binding var mode: PictureMode
     @Binding var playbackRate: Double
+    @Binding var volume: Double
+    @Binding var muted: Bool
     @Environment(WindowState.self) private var window
     @ViewState private var seconds: Double = 0
     @ViewState private var duration: Double = 0
-    @ViewState private var volume: Float = 1
-    @ViewState private var muted = false
     @ViewState private var playing = false
     @ViewState private var buffered: [Range<Double>] = []
     private var ahead: Int {
@@ -44,6 +49,8 @@ struct VideoControls: View {
     @ViewState private var visible = true
     @ViewState private var compact = false
     @ViewState private var activePanel: PlayerPanel?
+    @FocusState private var focusedTrigger: PlayerPanel?
+    @FocusState private var panelFocused: Bool
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
     @ViewState private var feedback: String?
     @ViewState private var feedbackUntil = Date.distantPast
@@ -62,11 +69,11 @@ struct VideoControls: View {
         ZStack(alignment: .bottom) {
             Color.clear.contentShape(Rectangle())
                 .onTapGesture(count: 2) {
-                    activePanel = nil
+                    dismissPanelWithoutFocus()
                     window.maximize()
                 }
                 .onTapGesture {
-                    if activePanel != nil { activePanel = nil }
+                    if activePanel != nil { dismissPanelWithoutFocus() }
                     else { togglePlayback() }
                 }
             if danmakuEnabled, !ended, let online, let current = online.current, let item = player.currentItem {
@@ -97,6 +104,10 @@ struct VideoControls: View {
                                        max(0, proxy.size.width - activePanel.width))
                     playerPanel(activePanel)
                         .fixedSize()
+                        .focusable()
+                        .focused($panelFocused)
+                        .focusSection()
+                        .accessibilityLabel("播放器面板")
                         .padding(.trailing, trailing)
                         .padding(.bottom, proxy.size.height - frame.minY + 8)
                         .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottomTrailing)
@@ -117,6 +128,9 @@ struct VideoControls: View {
             SeekKeys(skip: skip, canSeek: activePanel == nil, dismissPanel: dismissPanel)
         }
         .environment(\.colorScheme, .dark)
+        .onChange(of: activePanel) { _, panel in
+            panelFocused = panel != nil
+        }
         .onChange(of: danmakuEnabled) {
             guard online != nil else { return }
             showFeedback(danmakuEnabled ? "弹幕已开启" : "弹幕已关闭")
@@ -141,13 +155,19 @@ struct VideoControls: View {
             setCursorHidden(false)
         }
         .onAppear {
-            volume = player.volume
-            muted = player.isMuted
+            player.volume = Float(volume)
+            player.isMuted = muted
             player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
             update()
         }
         .onChange(of: playbackRate) {
             player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
+        }
+        .onChange(of: volume) {
+            player.volume = Float(volume)
+        }
+        .onChange(of: muted) {
+            player.isMuted = muted
         }
         .onReceive(Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()) { _ in update() }
     }
@@ -189,11 +209,12 @@ struct VideoControls: View {
                             .frame(width: 19, height: 26).contentShape(Rectangle())
                     }.buttonStyle(HoverStyle()).help("弹幕设置").accessibilityLabel("弹幕设置")
                         .playerPanelAnchor(.danmaku)
+                        .focused($focusedTrigger, equals: .danmaku)
                 }.background(.white.opacity(0.13), in: Capsule())
             }
             button(muted || volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", muted ? "取消静音" : "静音", key: "M", action: toggleMute)
             if !compact {
-                AppSlider(label: "音量", value: Binding(get: { Double(volume) }, set: { setVolume(Float($0)) }), in: 0...1)
+                AppSlider(label: "音量", value: Binding(get: { volume }, set: setVolume), in: 0...1)
                     .frame(width: 54).help("调整音量（↑ / ↓）")
             }
             rateButton
@@ -204,12 +225,14 @@ struct VideoControls: View {
                         .fixedSize().frame(height: 26).contentShape(Rectangle())
                 }.buttonStyle(HoverStyle()).help("打开选集列表")
                     .playerPanelAnchor(.episodes)
+                    .focused($focusedTrigger, equals: .episodes)
                 Button(online.definition) { togglePanel(.quality) }
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(activePanel == .quality ? Color.coral : .white)
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(.white.opacity(0.15), in: Capsule()).fixedSize().help("切换清晰度并记住偏好")
                     .playerPanelAnchor(.quality)
+                    .focused($focusedTrigger, equals: .quality)
             }
             button(mode == .fit ? "arrow.left.and.right" : "aspectratio", mode == .fit ? "拉伸至窗口大小" : "恢复原始比例") {
                 mode = mode == .fit ? .stretch : .fit
@@ -237,6 +260,7 @@ struct VideoControls: View {
         .help("播放速度")
         .accessibilityLabel("播放速度 \(PlaybackRate.resolve(playbackRate).label)")
         .playerPanelAnchor(.speed)
+        .focused($focusedTrigger, equals: .speed)
     }
 
     @ViewBuilder private func playerPanel(_ panel: PlayerPanel) -> some View {
@@ -253,37 +277,56 @@ struct VideoControls: View {
             if let online {
                 PlayerOptionPanel(
                     options: online.resolutions,
-                    selection: online.quality,
+                    selection: online.currentQuality,
                     title: { "\(String($0))p" },
                     help: { "切换到 \(String($0))p" }
                 ) { value in
-                    activePanel = nil
+                    closePanel(returnFocusTo: .quality)
                     online.quality = value
                 }
             }
         case .episodes:
             if let online {
-                EpisodePanel(episodes: online.episodes, current: online.current, close: { activePanel = nil }) { episode in
-                    activePanel = nil
+                EpisodePanel(episodes: online.episodes, current: online.current,
+                             progress: online.progress, close: { closePanel(returnFocusTo: .episodes) }) { episode in
+                    closePanel(returnFocusTo: .episodes)
                     online.select(episode)
                 }
             }
         case .danmaku:
             if online != nil {
-                DanmakuSettings(close: { activePanel = nil })
+                DanmakuSettings(close: { closePanel(returnFocusTo: .danmaku) })
             }
         }
     }
 
     private func togglePanel(_ panel: PlayerPanel) {
         lastMotion = Date()
-        activePanel = activePanel == panel ? nil : panel
+        if activePanel == panel {
+            closePanel(returnFocusTo: panel)
+        } else {
+            activePanel = panel
+            focusedTrigger = nil
+        }
         visible = true
+    }
+
+    private func closePanel(returnFocusTo trigger: PlayerPanel? = nil) {
+        let target = trigger ?? activePanel
+        activePanel = nil
+        panelFocused = false
+        if let target { focusedTrigger = target }
+    }
+
+    private func dismissPanelWithoutFocus() {
+        activePanel = nil
+        panelFocused = false
+        focusedTrigger = nil
     }
 
     private func dismissPanel() -> Bool {
         guard activePanel != nil else { return false }
-        activePanel = nil
+        closePanel()
         lastMotion = Date()
         visible = true
         return true
@@ -343,15 +386,15 @@ struct VideoControls: View {
         showFeedback("\(direction) \(Int(abs(delta))) 秒  ·  \(time(target)) / \(time(duration))")
     }
 
-    private func setVolume(_ value: Float) {
+    private func setVolume(_ value: Double) {
         volume = min(1, max(0, value))
-        player.volume = volume
+        player.volume = Float(volume)
         player.isMuted = false
         muted = false
     }
 
     private func setPlaybackRate(_ rate: PlaybackRate) {
-        activePanel = nil
+        if activePanel != nil { closePanel(returnFocusTo: .speed) }
         playbackRate = rate.rawValue
         player.applyPlaybackRate(rate)
         showFeedback("播放速度 \(rate.label)")
@@ -360,19 +403,21 @@ struct VideoControls: View {
 
     private func adjustVolume(_ delta: Int) {
         let percent = Int((volume * 100).rounded()) + delta
-        setVolume(Float(percent) / 100)
+        setVolume(Double(percent) / 100)
         showFeedback("音量 \(Int((volume * 100).rounded()))%")
     }
 
     private func toggleMute() {
-        player.isMuted.toggle()
-        muted = player.isMuted
+        muted.toggle()
+        player.isMuted = muted
         showFeedback(muted ? "已静音" : "已取消静音")
     }
 
     private func togglePlayback() {
         lastMotion = Date()
         activePanel = nil
+        panelFocused = false
+        focusedTrigger = nil
         if player.timeControlStatus == .paused {
             if ended || (duration > 0 && seconds >= duration - 0.1) {
                 Diagnostics.record("player.replay", attempt: attempt)

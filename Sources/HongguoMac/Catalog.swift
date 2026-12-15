@@ -10,10 +10,40 @@ struct Drama: Identifiable, Codable, Equatable {
     var synopsis = ""
 }
 
-struct ProgressRecord: Codable {
+struct ProgressRecord: Codable, Equatable {
     let drama: Drama
-    let episode: Int
-    let seconds: Double
+    var episode: Int
+    var seconds: Double
+    var duration: Double
+    var completedEpisodes: Set<Int>
+    var furthestEpisode: Int
+    var updatedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case drama, episode, seconds, duration, completedEpisodes, furthestEpisode, updatedAt
+    }
+
+    init(drama: Drama, episode: Int, seconds: Double, duration: Double = 0,
+         completedEpisodes: Set<Int> = [], furthestEpisode: Int? = nil, updatedAt: Date = .now) {
+        self.drama = drama
+        self.episode = episode
+        self.seconds = max(0, seconds)
+        self.duration = max(0, duration)
+        self.completedEpisodes = completedEpisodes
+        self.furthestEpisode = max(furthestEpisode ?? episode, episode)
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        drama = try container.decode(Drama.self, forKey: .drama)
+        episode = try container.decode(Int.self, forKey: .episode)
+        seconds = max(0, try container.decodeIfPresent(Double.self, forKey: .seconds) ?? 0)
+        duration = max(0, try container.decodeIfPresent(Double.self, forKey: .duration) ?? 0)
+        completedEpisodes = try container.decodeIfPresent(Set<Int>.self, forKey: .completedEpisodes) ?? []
+        furthestEpisode = max(episode, try container.decodeIfPresent(Int.self, forKey: .furthestEpisode) ?? episode)
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+    }
 }
 
 enum SectionID: String, CaseIterable {
@@ -51,15 +81,31 @@ final class Library {
         self.client = client
         if let data = UserDefaults.standard.data(forKey: "followedAlbums") {
             do { follows = try JSONDecoder().decode([Album].self, from: data) }
-            catch { Diagnostics.record("albums.decode.failed", error: error) }
+            catch {
+                backup(data, forKey: "followedAlbums")
+                Diagnostics.record("albums.decode.failed", error: error)
+            }
         }
         if let data = UserDefaults.standard.data(forKey: "favorites") {
             do { favorites = try JSONDecoder().decode([Drama].self, from: data) }
-            catch { Diagnostics.record("favorites.decode.failed", error: error) }
+            catch {
+                backup(data, forKey: "favorites")
+                Diagnostics.record("favorites.decode.failed", error: error)
+            }
         }
         if let data = UserDefaults.standard.data(forKey: "history") {
             do { history = try JSONDecoder().decode([ProgressRecord].self, from: data) }
-            catch { Diagnostics.record("history.decode.failed", error: error) }
+            catch {
+                backup(data, forKey: "history")
+                Diagnostics.record("history.decode.failed", error: error)
+            }
+        }
+    }
+
+    private func backup(_ data: Data, forKey key: String) {
+        let recoveryKey = key + ".recovery"
+        if UserDefaults.standard.data(forKey: recoveryKey) == nil {
+            UserDefaults.standard.set(data, forKey: recoveryKey)
         }
     }
 
@@ -86,10 +132,73 @@ final class Library {
 
     func progress(_ drama: Drama) -> ProgressRecord? { history.first { $0.drama.id == drama.id } }
 
-    func record(_ drama: Drama, episode: Int, seconds: Double) {
+    func record(_ drama: Drama, episode: Int, seconds: Double, duration: Double = 0) {
+        let existing = progress(drama)
+        let position = max(0, seconds)
+        let total = max(0, duration)
+        var completed = existing?.completedEpisodes ?? []
+        if total > 0 {
+            if position >= total - 2 { completed.insert(episode) }
+            else if position > 1 && position < total - 2 { completed.remove(episode) }
+        }
+        let updated = ProgressRecord(
+            drama: drama, episode: episode, seconds: position, duration: total,
+            completedEpisodes: completed, furthestEpisode: max(existing?.furthestEpisode ?? episode, episode)
+        )
         history.removeAll { $0.drama.id == drama.id }
-        history.insert(ProgressRecord(drama: drama, episode: episode, seconds: seconds), at: 0)
+        history.insert(updated, at: 0)
         history = Array(history.prefix(100))
+        saveHistory()
+    }
+
+    func markCompleted(_ drama: Drama, episode: Int, duration: Double = 0) {
+        let existing = progress(drama)
+        var completed = existing?.completedEpisodes ?? []
+        completed.insert(episode)
+        let total = max(duration, existing?.duration ?? 0)
+        let position = total > 0 ? total : existing?.seconds ?? 0
+        let updated = ProgressRecord(
+            drama: drama, episode: episode, seconds: position, duration: total,
+            completedEpisodes: completed, furthestEpisode: max(existing?.furthestEpisode ?? episode, episode)
+        )
+        history.removeAll { $0.drama.id == drama.id }
+        history.insert(updated, at: 0)
+        history = Array(history.prefix(100))
+        saveHistory()
+    }
+
+    func resumeEpisode(in episodes: [Episode], for drama: Drama) -> Episode? {
+        let playable = episodes.filter(\.playable)
+        guard !playable.isEmpty else { return nil }
+        guard let record = progress(drama) else { return playable.first }
+        let completed = record.completedEpisodes
+        if let current = playable.first(where: { $0.number == record.episode }),
+           !completed.contains(current.number) {
+            return current
+        }
+        if let next = playable.first(where: { $0.number > record.episode && !completed.contains($0.number) }) {
+            return next
+        }
+        if let beyond = playable.first(where: { $0.number > record.furthestEpisode && !completed.contains($0.number) }) {
+            return beyond
+        }
+        if let unfinished = playable.first(where: { !completed.contains($0.number) }) {
+            return unfinished
+        }
+        return playable.first(where: { $0.number == record.episode }) ?? playable.first
+    }
+
+    func clearHistory() -> [ProgressRecord] {
+        let snapshot = history
+        history = []
+        saveHistory()
+        return snapshot
+    }
+
+    func restoreHistory(_ snapshot: [ProgressRecord]) {
+        var seen = Set(history.map(\.drama.id))
+        let merged = history + snapshot.filter { seen.insert($0.drama.id).inserted }
+        history = Array(merged.prefix(100))
         saveHistory()
     }
 

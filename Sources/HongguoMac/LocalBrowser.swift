@@ -2,7 +2,9 @@ import SwiftUI
 
 struct LocalBrowser: View {
     let playlist: LocalPlaylist
-    @Environment(WindowState.self) private var window
+    let openFiles: () -> Void
+    let openFolder: () -> Void
+    @ViewState private var confirmingClear = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -10,7 +12,7 @@ struct LocalBrowser: View {
                 Spacer()
                 if playlist.isLoading {
                     ProgressView("正在查找视频…")
-                    Button("取消") { playlist.open() }.buttonStyle(.appSecondary)
+                    Button("取消") { playlist.clear() }.buttonStyle(.appSecondary)
                 } else {
                     Image(systemName: "film.stack").font(.system(size: 44)).foregroundStyle(.secondary)
                     if playlist.skipped {
@@ -24,48 +26,63 @@ struct LocalBrowser: View {
                 }
                 Spacer()
             } else {
-                HStack(spacing: 12) {
-                    Text(playlist.folder?.lastPathComponent ?? "播放列表").font(.title3.bold()).lineLimit(1)
-                    Text(playlist.hasMore ? "已载入 \(playlist.files.count) 个" : "共 \(playlist.files.count) 个")
-                        .foregroundStyle(.secondary).fixedSize()
-                    Spacer()
-                    importButtons
-                    Button { playlist.open() } label: {
-                        Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
-                    }.help("清空播放列表")
+                if confirmingClear {
+                    HStack(spacing: 10) {
+                        Text("确定清空本地播放列表？").font(.system(size: 14, weight: .semibold))
+                        Spacer()
+                        Button("取消") { confirmingClear = false }.buttonStyle(.appSecondary)
+                        Button {
+                            playlist.clear()
+                            confirmingClear = false
+                        } label: {
+                            Text("清空").font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 14).frame(height: 34)
+                                .foregroundStyle(.white).background(Color.coral, in: Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                } else {
+                    HStack(spacing: 12) {
+                        Text(playlist.folder?.lastPathComponent ?? "播放列表").font(.title3.bold()).lineLimit(1)
+                        Text(playlist.hasMore ? "已载入 \(playlist.files.count) 个" : "共 \(playlist.files.count) 个")
+                            .foregroundStyle(.secondary).fixedSize()
+                        Spacer()
+                        if let index = playlist.lastPlayedIndex {
+                            let completed = playlist.progress(for: playlist.files[index])?.completed == true
+                            Button { playlist.current = index } label: {
+                                Label(completed ? "重新播放" : "继续播放", systemImage: "play.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .padding(.horizontal, 12).frame(height: 34)
+                                    .foregroundStyle(.white).background(Color.coral, in: Capsule())
+                            }.help(completed ? "从头播放上次的视频" : "继续播放上次的视频")
+                        }
+                        importButtons
+                        Button { confirmingClear = true } label: {
+                            Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+                        }.help("清空播放列表")
+                            .accessibilityLabel("清空播放列表")
+                    }
                 }
                 LocalVideoList(playlist: playlist)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 30).padding(.bottom, 24)
+        .onChange(of: playlist.session) { confirmingClear = false }
     }
 
     private var importButtons: some View {
         HStack(spacing: 10) {
-            Button { choose(folder: false) } label: {
+            Button(action: openFiles) {
                 Label("打开视频", systemImage: "play.fill").padding(.horizontal, 16).frame(height: 36)
                     .foregroundStyle(.white).background(Color.coral, in: Capsule())
-            }.keyboardShortcut("o").help("打开一个或多个视频（⌘O）")
-            Button { choose(folder: true) } label: {
+            }.help("打开一个或多个视频（⌘O）")
+            Button(action: openFolder) {
                 Label("打开文件夹", systemImage: "folder").padding(.horizontal, 16).frame(height: 36)
                     .background(.primary.opacity(0.07), in: Capsule())
-            }.keyboardShortcut("o", modifiers: [.command, .shift]).help("包含子文件夹（⇧⌘O）")
+            }.help("包含子文件夹（⇧⌘O）")
         }.font(.headline).fixedSize()
-    }
-
-    private func choose(folder: Bool) {
-        guard let window = window.window else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = folder
-        panel.canChooseFiles = !folder
-        panel.allowsMultipleSelection = !folder
-        if !folder { panel.allowedContentTypes = LocalPlaylist.videoTypes }
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK else { return }
-            if folder { playlist.open(folder: panel.url) }
-            else { playlist.open(files: panel.urls) }
-        }
     }
 }
 
@@ -100,12 +117,20 @@ struct LocalVideoList: View {
 
     private func row(index: Int, file: URL) -> some View {
         let active = playlist.current == index
+        let progress = playlist.progress(for: file)
+        let status: String = {
+            if progress?.completed == true { return "已看完" }
+            if let progress, progress.seconds > 1 {
+                return String(format: "看到 %02d:%02d", Int(progress.seconds) / 60, Int(progress.seconds) % 60)
+            }
+            return file.deletingLastPathComponent().lastPathComponent
+        }()
         return Button { playlist.current = index } label: {
             HStack(spacing: 12) {
                 Image(systemName: active ? "play.fill" : "film").frame(width: 18)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(file.lastPathComponent).font(.headline)
-                    Text(file.deletingLastPathComponent().lastPathComponent).font(.caption).foregroundStyle(.secondary)
+                    Text(status).font(.caption).foregroundStyle(.secondary)
                 }.lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
             }

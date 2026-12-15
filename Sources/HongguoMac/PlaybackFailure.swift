@@ -9,9 +9,11 @@ struct PlaybackFailure: View {
     let switchQuality: (Int) -> Void
     let episodes: [Episode]
     let current: Episode?
+    let progress: ProgressRecord?
     let select: (Episode) -> Void
     @ViewState private var presented = false
     @ViewState private var copied = false
+    @FocusState private var retryFocused: Bool
 
     static func message(for error: Error) -> String {
         if let error = error as? PlayerError { return error.localizedDescription }
@@ -44,7 +46,8 @@ struct PlaybackFailure: View {
                     Button(action: retry) {
                         Label(current == nil ? "重新加载" : "重新播放", systemImage: "arrow.clockwise")
                             .padding(.horizontal, 18).frame(height: 38).background(Color.coral, in: Capsule())
-                    }.help("重新获取播放信息并尝试续播")
+                    }.keyboardShortcut(.defaultAction).focused($retryFocused)
+                        .help("重新获取播放信息并尝试续播")
                     if let lowerQuality {
                         Button { switchQuality(lowerQuality) } label: {
                             Text("切换到 \(String(lowerQuality))p").padding(.horizontal, 16).frame(height: 38)
@@ -52,7 +55,7 @@ struct PlaybackFailure: View {
                         }.help("降低首选清晰度并重新播放")
                     }
                     if !episodes.isEmpty {
-                        EpisodeMenu(episodes: episodes, current: current, select: select, presented: $presented)
+                        EpisodeMenu(episodes: episodes, current: current, progress: progress, select: select, presented: $presented)
                     }
                 }.font(.headline).padding(.vertical, 7)
                 HStack(spacing: 16) {
@@ -66,5 +69,6 @@ struct PlaybackFailure: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }.buttonStyle(HoverStyle()).padding(24)
         }
+        .onAppear { retryFocused = true }
     }
 }

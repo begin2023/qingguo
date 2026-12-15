@@ -7,13 +7,18 @@ struct LocalWatchView: View {
     @Environment(WindowState.self) private var window
     @AppStorage("autoplay") private var autoplay = true
     @AppStorage("playbackRate") private var playbackRate = PlaybackRate.normal.rawValue
+    @AppStorage("volume") private var volume = 1.0
+    @AppStorage("muted") private var muted = false
     @ViewState private var showList = true
     @ViewState private var mode = PictureMode.fit
     @ViewState private var player = AVPlayer()
     @ViewState private var attempt = UUID()
     @ViewState private var ended = false
     @ViewState private var ready = false
+    @ViewState private var preparing = false
     @ViewState private var failed = false
+    @ViewState private var loadedFile: URL?
+    @FocusState private var retryFocused: Bool
 
     private var file: URL { playlist.files[index] }
     private var previous: (() -> Void)? {
@@ -60,6 +65,14 @@ struct LocalWatchView: View {
         .onChange(of: playbackRate) {
             player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
         }
+        .onChange(of: volume) {
+            player.volume = Float(volume)
+        }
+        .onChange(of: muted) {
+            player.isMuted = muted
+        }
+        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in saveProgress() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in stop() }
         .onDisappear { stop() }
     }
 
@@ -90,13 +103,15 @@ struct LocalWatchView: View {
                     Text("无法播放这个视频").font(.title2.bold())
                     Text("请检查文件是否可访问，以及系统是否支持该视频编码。").foregroundStyle(.secondary)
                     HStack {
-                        Button("重试", action: play)
+                        Button("重试", action: play).keyboardShortcut(.defaultAction).focused($retryFocused)
                         if let next { Button("下一个视频", action: next) }
                     }.buttonStyle(.appSecondary)
                 }
+                .onAppear { retryFocused = true }
             } else if ready {
                 VideoControls(player: player, attempt: attempt, online: nil, previous: previous,
-                              next: next, ended: $ended, mode: $mode, playbackRate: $playbackRate).id(attempt)
+                              next: next, ended: $ended, mode: $mode, playbackRate: $playbackRate,
+                              volume: $volume, muted: $muted).id(attempt)
             } else {
                 ProgressView("正在打开视频")
             }
@@ -110,14 +125,46 @@ struct LocalWatchView: View {
         .onReceive(player.publisher(for: \.currentItem?.status).receive(on: RunLoop.main)) { _ in
             guard let item = player.currentItem else { return }
             if item.status == .failed { fail() }
-            if item.status == .readyToPlay && !ready {
-                ready = true
-                player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
-                player.play()
+            if item.status == .readyToPlay && !ready && !preparing {
+                preparing = true
+                let target = attempt
+                let url = file
+                Task { @MainActor in
+                    let duration = item.duration.seconds
+                    if let resume = playlist.resumePosition(for: url, duration: duration) {
+                        guard attempt == target, loadedFile == url, player.currentItem === item, !Task.isCancelled else {
+                            if attempt == target { preparing = false }
+                            return
+                        }
+                        let completed = await player.seek(
+                            to: CMTime(seconds: resume, preferredTimescale: 600),
+                            toleranceBefore: .zero, toleranceAfter: .zero
+                        )
+                        guard attempt == target, loadedFile == url, player.currentItem === item, !Task.isCancelled else {
+                            if attempt == target { preparing = false }
+                            return
+                        }
+                        Diagnostics.record("local.resume", attempt: attempt, ["seconds": String(resume), "completed": String(completed)])
+                    }
+                    guard attempt == target, loadedFile == url, player.currentItem === item, !Task.isCancelled else {
+                        if attempt == target { preparing = false }
+                        return
+                    }
+                    player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
+                    player.volume = Float(volume)
+                    player.isMuted = muted
+                    ready = true
+                    preparing = false
+                    player.play()
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { notification in
             guard let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
+            if let loadedFile {
+                let duration = item.duration.seconds.isFinite ? item.duration.seconds : 0
+                playlist.record(loadedFile, seconds: duration, duration: duration, completed: true)
+            }
             ended = true
             if autoplay { next?() }
         }
@@ -132,8 +179,10 @@ struct LocalWatchView: View {
         failed = false
         ended = false
         attempt = UUID()
+        let target = file
+        loadedFile = target
         if player.status == .failed { player = AVPlayer() }
-        player.replaceCurrentItem(with: AVPlayerItem(url: file))
+        player.replaceCurrentItem(with: AVPlayerItem(url: target))
     }
 
     private func fail() {
@@ -142,9 +191,20 @@ struct LocalWatchView: View {
     }
 
     private func stop() {
+        saveProgress()
         ready = false
+        preparing = false
         player.pause()
         player.currentItem?.cancelPendingSeeks()
         player.replaceCurrentItem(with: nil)
+        loadedFile = nil
+    }
+
+    private func saveProgress() {
+        guard ready, let loadedFile, let item = player.currentItem, item.status == .readyToPlay else { return }
+        let seconds = player.currentTime().seconds
+        guard seconds.isFinite else { return }
+        let duration = item.duration.seconds
+        playlist.record(loadedFile, seconds: max(0, seconds), duration: duration.isFinite ? duration : 0)
     }
 }

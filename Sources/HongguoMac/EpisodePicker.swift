@@ -4,6 +4,7 @@ import Openhongguo
 struct EpisodePicker: View {
     let episodes: [Episode]
     let current: Episode?
+    var progress: ProgressRecord? = nil
     let select: (Episode) -> Void
     private let columns = 5
     @Environment(\.colorScheme) private var scheme
@@ -87,21 +88,68 @@ struct EpisodePicker: View {
 
     private func cell(_ episode: Episode) -> some View {
         let selected = current?.id == episode.id
+        let completed = progress?.completedEpisodes.contains(episode.number) ?? false
+        let inProgress = progress?.episode == episode.number && !completed
+        let furthest = !selected && !completed && progress?.furthestEpisode == episode.number
         let fill = selected ? Color(red: 0.83, green: 0.16, blue: 0.25) : Color.primary.opacity(scheme == .dark ? 0.11 : 0.06)
         return Button { select(episode) } label: {
-            Text(String(episode.number)).font(.system(size: 15, weight: selected ? .bold : .medium)).monospacedDigit()
+            ZStack {
+                Text(String(episode.number)).font(.system(size: 15, weight: selected ? .bold : .medium)).monospacedDigit()
+                if completed && !selected {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 10))
+                        .foregroundStyle(accent)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(4)
+                } else if furthest {
+                    Circle().fill(accent).frame(width: 4, height: 4)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(5)
+                }
+                if inProgress, let fraction = progressFraction(for: episode) {
+                    GeometryReader { proxy in
+                        Capsule().fill(selected ? Color.white : accent).frame(width: proxy.size.width * fraction, height: 2)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                    }.padding(.horizontal, 5).padding(.bottom, 3)
+                }
+            }
                 .frame(maxWidth: .infinity, minHeight: 38)
                 .foregroundStyle(selected ? Color.white : .primary)
                 .background(fill, in: RoundedRectangle(cornerRadius: 8))
                 .opacity(episode.playable ? 1 : 0.5)
-        }.buttonStyle(HoverStyle()).disabled(!episode.playable).help("第 \(episode.number) 集")
+        }.buttonStyle(HoverStyle()).disabled(!episode.playable)
+            .help(episodeHelp(episode, completed: completed, inProgress: inProgress, furthest: furthest))
+            .accessibilityValue(episodeAccessibilityValue(completed: completed, inProgress: inProgress, furthest: furthest))
             .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func progressFraction(for episode: Episode) -> Double? {
+        guard let progress, progress.episode == episode.number, progress.seconds > 0, progress.duration > 0 else { return nil }
+        return min(1, max(0, progress.seconds / progress.duration))
+    }
+
+    private func episodeHelp(_ episode: Episode, completed: Bool, inProgress: Bool, furthest: Bool) -> String {
+        if completed { return "第 \(episode.number) 集 · 已看完" }
+        if inProgress, let progress {
+            return "第 \(episode.number) 集 · 看到 \(time(progress.seconds))"
+        }
+        if furthest { return "第 \(episode.number) 集 · 最远看到" }
+        return "第 \(episode.number) 集"
+    }
+
+    private func episodeAccessibilityValue(completed: Bool, inProgress: Bool, furthest: Bool) -> String {
+        if completed { return "已看完" }
+        if inProgress, let progress { return "看到 \(Int(progress.seconds)) 秒" }
+        if furthest { return "最远看到" }
+        return "未观看"
+    }
+
+    private func time(_ seconds: Double) -> String {
+        String(format: "%02d:%02d", Int(seconds) / 60, Int(seconds) % 60)
     }
 }
 
 struct EpisodeMenu: View {
     let episodes: [Episode]
     let current: Episode?
+    var progress: ProgressRecord? = nil
     let select: (Episode) -> Void
     @Binding var presented: Bool
 
@@ -111,7 +159,7 @@ struct EpisodeMenu: View {
                 .fixedSize().frame(height: 26).contentShape(Rectangle())
         }.buttonStyle(HoverStyle()).help("打开选集列表")
         .popover(isPresented: $presented, arrowEdge: .top) {
-            EpisodePanel(episodes: episodes, current: current, close: { presented = false }) { episode in
+            EpisodePanel(episodes: episodes, current: current, progress: progress, close: { presented = false }) { episode in
                 presented = false
                 select(episode)
             }
@@ -125,6 +173,7 @@ struct EpisodeMenu: View {
 struct EpisodePanel: View {
     let episodes: [Episode]
     let current: Episode?
+    var progress: ProgressRecord? = nil
     let close: () -> Void
     let select: (Episode) -> Void
 
@@ -136,7 +185,7 @@ struct EpisodePanel: View {
                 Spacer()
                 PlayerPanelCloseButton(action: close)
             }
-            EpisodePicker(episodes: episodes, current: current) { episode in
+            EpisodePicker(episodes: episodes, current: current, progress: progress) { episode in
                 select(episode)
             }
         }
