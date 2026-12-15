@@ -46,15 +46,16 @@ struct LocalVideoThumbnail: View {
                     ZStack(alignment: .leading) {
                         Rectangle().fill(.white.opacity(0.28))
                         Rectangle().fill(Color.coral)
-                            .frame(width: (geometry.size.width - 12) * fraction)
+                            .frame(width: max(0, geometry.size.width - 12) * fraction)
                     }
+                    .frame(width: max(0, geometry.size.width - 12), height: 3)
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 5)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
-                .frame(width: 84, height: 3)
-                .padding(.bottom, 5)
-                .frame(maxHeight: .infinity, alignment: .bottom)
             }
         }
-        .frame(width: 96, height: 54)
+        .aspectRatio(16.0 / 9.0, contentMode: .fit)
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay {

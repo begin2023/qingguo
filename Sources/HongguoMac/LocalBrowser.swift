@@ -95,6 +95,11 @@ struct LocalBrowser: View {
 struct LocalVideoList: View {
     let playlist: LocalPlaylist
     var loadsThumbnails = true
+    var minimumCardWidth: CGFloat = 158
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: minimumCardWidth), spacing: 14, alignment: .top)]
+    }
 
     var body: some View {
         let currentID = playlist.current.flatMap { index in
@@ -102,13 +107,16 @@ struct LocalVideoList: View {
         }
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 4) {
-                    ForEach(playlist.files) { file in
-                        row(file: file, active: file.id == currentID)
-                            .id(file.id)
+                VStack(alignment: .leading, spacing: 12) {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                        ForEach(playlist.files) { file in
+                            card(file: file, active: file.id == currentID)
+                                .id(file.id)
+                        }
                     }
                     if playlist.skipped {
                         Text("已跳过无法读取的项目").foregroundStyle(.secondary)
+                            .padding(.vertical, 6)
                     }
                 }
             }
@@ -120,32 +128,41 @@ struct LocalVideoList: View {
         }
     }
 
-    private func row(file: LocalVideo, active: Bool) -> some View {
+    private func card(file: LocalVideo, active: Bool) -> some View {
         let progress = playlist.progress(for: file.url)
         let status: String = {
             if progress?.completed == true { return "已看完" }
             if let progress, progress.seconds > 1 {
                 return String(format: "看到 %02d:%02d", Int(progress.seconds) / 60, Int(progress.seconds) % 60)
             }
-            return file.url.deletingLastPathComponent().lastPathComponent
+            return file.identity.size.formatted(.byteCount(style: .file))
         }()
         return Button {
             guard let index = playlist.files.firstIndex(where: { $0.id == file.id }) else { return }
             playlist.current = index
         } label: {
-            HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 7) {
                 LocalVideoThumbnail(video: file, active: active, progress: progress,
                                     loadsImage: loadsThumbnails)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(file.url.lastPathComponent).font(.headline)
-                    Text(status).font(.caption).foregroundStyle(.secondary)
-                }.lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
+                Text(file.url.lastPathComponent)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(active ? Color.coral : Color.secondary)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 10).frame(height: 70)
+            .padding(8)
             .foregroundStyle(active ? Color.coral : Color.primary)
-            .background(active ? Color.coral.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(Rectangle())
-        }.buttonStyle(HoverStyle()).help(file.url.path)
+            .background(active ? Color.coral.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(HoverStyle())
+        .help(file.url.path)
+        .accessibilityLabel(file.url.lastPathComponent)
+        .accessibilityValue(status)
     }
 }

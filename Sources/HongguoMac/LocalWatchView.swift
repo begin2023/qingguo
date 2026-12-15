@@ -47,7 +47,7 @@ struct LocalWatchView: View {
                                 AppSwitch(isOn: $autoplay, label: "自动连播")
                             }
                         }
-                        LocalVideoList(playlist: playlist)
+                        LocalVideoList(playlist: playlist, minimumCardWidth: 116)
                     }
                     .padding(16).frame(width: 300)
                     .background(.primary.opacity(0.036), in: RoundedRectangle(cornerRadius: 18))
