@@ -141,7 +141,6 @@ struct VideoControls: View {
             button("backward.end.fill", online == nil ? "上一个视频" : "上一集", key: "⌘←") { previous?() }.disabled(previous == nil)
             button(playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放", key: "空格", action: togglePlayback)
             button("forward.end.fill", online == nil ? "下一个视频" : "下一集", key: "⌘→") { next?() }.disabled(next == nil)
-            PlaybackRateMenu(rate: PlaybackRate.resolve(playbackRate), select: setPlaybackRate)
             Text("\(time(seconds)) / \(time(duration))").font(.caption.monospacedDigit())
             if let online {
                 Text(compact ? "缓冲 \(ahead)s" : "已缓冲 \(ahead) 秒").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -173,6 +172,7 @@ struct VideoControls: View {
                 Slider(value: Binding(get: { volume }, set: setVolume), in: 0...1)
                     .controlSize(.mini).frame(width: 54).help("调整音量（↑ / ↓）")
             }
+            PlaybackRateMenu(rate: PlaybackRate.resolve(playbackRate), select: setPlaybackRate)
             if let online {
                 EpisodeMenu(episodes: online.episodes, current: online.current, select: online.select, presented: $showingEpisodes)
                 Button(online.definition) { showingQuality.toggle() }
