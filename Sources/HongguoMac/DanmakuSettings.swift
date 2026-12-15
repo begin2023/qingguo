@@ -12,32 +12,48 @@ struct DanmakuSettings: View {
             HStack {
                 Text("弹幕设置").font(.system(size: 16, weight: .bold))
                 Spacer()
-                Toggle("显示弹幕", isOn: $enabled).toggleStyle(.switch).labelsHidden().controlSize(.small)
+                AppSwitch(isOn: $enabled, label: "显示弹幕")
                 PlayerPanelCloseButton(action: close)
             }
             Divider()
             HStack {
                 Text("字号")
                 Spacer()
-                Picker("弹幕字号", selection: $fontSize) {
-                    Text("小").tag(15)
-                    Text("中").tag(19)
-                    Text("大").tag(24)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 168)
+                AppSegmentedControl(
+                    options: [15, 19, 24],
+                    selection: fontSize,
+                    title: { size in
+                        switch size {
+                        case 15: "小"
+                        case 19: "中"
+                        default: "大"
+                        }
+                    },
+                    itemWidth: 52,
+                    height: 29
+                ) { fontSize = $0 }
             }
             HStack {
                 Text("显示区域")
                 Spacer()
-                Picker("弹幕显示区域", selection: $area) {
-                    Text("顶部").tag(25)
-                    Text("半屏").tag(50)
-                    Text("全屏").tag(100)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 168)
+                AppSegmentedControl(
+                    options: [25, 50, 100],
+                    selection: area,
+                    title: { value in
+                        switch value {
+                        case 25: "顶部"
+                        case 50: "半屏"
+                        default: "全屏"
+                        }
+                    },
+                    itemWidth: 52,
+                    height: 29
+                ) { area = $0 }
             }
             HStack {
                 Text("不透明度")
                 Spacer()
-                Slider(value: $opacity, in: 0.2...1, step: 0.05).controlSize(.small).frame(width: 115)
+                AppSlider(label: "弹幕不透明度", value: $opacity, in: 0.2...1, step: 0.05).frame(width: 115)
                 Text(opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit().frame(width: 43, alignment: .trailing)
             }
         }

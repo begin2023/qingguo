@@ -24,6 +24,7 @@ struct SeasonMenu: View {
     @ViewState private var album: Album?
     @ViewState private var failed = false
     @ViewState private var refresh = UUID()
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button { presented.toggle() } label: {
@@ -64,7 +65,9 @@ struct SeasonMenu: View {
                     Retry(message: "暂时无法获取系列") { refresh = UUID() }
                 } else { ProgressView("正在加载系列") }
             }.frame(width: 360, height: 380).padding(16).buttonStyle(.plain)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .appPanelSurface(scheme: scheme, cornerRadius: 16)
+            .padding(8)
+            .presentationBackground(.clear)
             .task(id: refresh) {
                 failed = false
                 do {

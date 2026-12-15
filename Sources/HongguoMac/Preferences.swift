@@ -70,40 +70,35 @@ struct Preferences: View {
                 HStack {
                     Text("首选清晰度")
                     Spacer()
-                    HStack(spacing: 2) {
-                        ForEach([1080, 720, 540, 480, 360], id: \.self) { value in
-                            Button { quality = value } label: {
-                                Text("\(String(value))p").font(.system(size: 12, weight: .semibold))
-                                    .frame(width: 58, height: 29)
-                                    .foregroundStyle(quality == value ? Color.white : .primary)
-                                    .background(quality == value ? Color.coral : .clear, in: RoundedRectangle(cornerRadius: 8))
-                                    .contentShape(Rectangle())
-                            }.help("优先播放 \(String(value))p，缺少该档位时优先向下匹配")
-                        }
-                    }.padding(3).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+                    AppSegmentedControl(
+                        options: [1080, 720, 540, 480, 360],
+                        selection: quality,
+                        title: { "\(String($0))p" },
+                        itemWidth: 58,
+                        height: 29
+                    ) { quality = $0 }
+                        .help("优先播放所选清晰度，缺少该档位时优先向下匹配")
                 }
                 Divider()
                 HStack {
                     Text("播放速度")
                     Spacer()
-                    HStack(spacing: 2) {
-                        ForEach(PlaybackRate.allCases, id: \.rawValue) { rate in
-                            Button { playbackRate = rate.rawValue } label: {
-                                Text(rate.label).font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                    .frame(width: 46, height: 29)
-                                    .foregroundStyle(playbackRate == rate.rawValue ? Color.white : .primary)
-                                    .background(playbackRate == rate.rawValue ? Color.coral : .clear,
-                                                in: RoundedRectangle(cornerRadius: 8))
-                                    .contentShape(Rectangle())
-                            }.help("以 \(rate.label) 速度播放")
-                        }
-                    }.padding(3).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+                    AppSegmentedControl(
+                        options: PlaybackRate.allCases,
+                        selection: PlaybackRate.resolve(playbackRate),
+                        title: { $0.label },
+                        itemWidth: 46,
+                        height: 29
+                    ) { playbackRate = $0.rawValue }
+                        .help("选择播放速度")
                 }
                 Divider()
-                HStack {
-                    Toggle("自动播放下一集", isOn: $autoplay).toggleStyle(.switch).controlSize(.small)
+                HStack(spacing: 8) {
+                    Text("自动播放下一集")
+                    AppSwitch(isOn: $autoplay, label: "自动播放下一集")
                     Spacer()
-                    Toggle("预缓存下一集", isOn: $preload).toggleStyle(.switch).controlSize(.small)
+                    Text("预缓存下一集")
+                    AppSwitch(isOn: $preload, label: "预缓存下一集")
                         .help("最多提前缓存一集，与当前集共用播放临时文件上限")
                 }
             }
@@ -157,25 +152,30 @@ struct Preferences: View {
     }
 
     private func limitRow(_ title: String, usage: Int, limit: Binding<Int>, options: [Int]) -> some View {
-        HStack(spacing: 22) {
-            VStack(spacing: 7) {
-                HStack {
-                    Text(title)
-                    Spacer()
-                    Text("已用 \(Double(usage) / Double(Limits.mb), specifier: "%.1f") MB").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                GeometryReader { proxy in
-                    let portion = min(1, Double(usage) / Double(max(1, limit.wrappedValue * Limits.mb)))
-                    Capsule().fill(.primary.opacity(0.08)).overlay(alignment: .leading) {
-                        Capsule().fill(Color.coral).frame(width: proxy.size.width * portion)
-                    }
-                }.frame(height: 5)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("已用 \(Double(usage) / Double(Limits.mb), specifier: "%.1f") MB")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            Picker(title, selection: limit) {
-                ForEach(options, id: \.self) { value in
-                    Text(value == 0 ? "关闭" : "\(value) MB").tag(value)
+            GeometryReader { proxy in
+                let portion = min(1, Double(usage) / Double(max(1, limit.wrappedValue * Limits.mb)))
+                Capsule().fill(.primary.opacity(0.08)).overlay(alignment: .leading) {
+                    Capsule().fill(Color.coral).frame(width: proxy.size.width * portion)
                 }
-            }.labelsHidden().pickerStyle(.menu).buttonStyle(.bordered).frame(width: 100)
+            }.frame(height: 5)
+            HStack {
+                Spacer()
+                AppSegmentedControl(
+                    options: options,
+                    selection: limit.wrappedValue,
+                    title: { $0 == 0 ? "关闭" : "\($0) MB" },
+                    itemWidth: 64,
+                    height: 27
+                ) { limit.wrappedValue = $0 }
+                    .help("\(title)上限")
+            }
         }
     }
 }

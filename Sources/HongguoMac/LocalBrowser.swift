@@ -10,7 +10,7 @@ struct LocalBrowser: View {
                 Spacer()
                 if playlist.isLoading {
                     ProgressView("正在查找视频…")
-                    Button("取消") { playlist.open() }.buttonStyle(.bordered)
+                    Button("取消") { playlist.open() }.buttonStyle(.appSecondary)
                 } else {
                     Image(systemName: "film.stack").font(.system(size: 44)).foregroundStyle(.secondary)
                     if playlist.skipped {

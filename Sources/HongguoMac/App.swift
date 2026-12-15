@@ -271,7 +271,7 @@ struct Retry: View {
     var body: some View {
         VStack(spacing: 14) {
             Text(message).foregroundStyle(.secondary)
-            Button("重试", action: action).buttonStyle(.bordered)
+            Button("重试", action: action).buttonStyle(.appSecondary)
         }.frame(maxWidth: .infinity, minHeight: 155)
     }
 }

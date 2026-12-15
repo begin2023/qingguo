@@ -21,6 +21,15 @@ extension View {
             .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(.white.opacity(0.08), lineWidth: 1))
             .shadow(color: .black.opacity(0.4), radius: 16, y: 7)
     }
+
+    func appPanelSurface(scheme: ColorScheme, cornerRadius: CGFloat = 14) -> some View {
+        let dark = scheme == .dark
+        return background(dark ? Color(red: 0.075, green: 0.08, blue: 0.1) : Color.white,
+                          in: RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius)
+                .strokeBorder(dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08), lineWidth: 1))
+            .shadow(color: .black.opacity(dark ? 0.4 : 0.16), radius: 16, y: 7)
+    }
 }
 
 struct PlayerOptionPanel<Option: Hashable>: View {

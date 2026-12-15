@@ -37,7 +37,10 @@ struct LocalWatchView: View {
                         HStack {
                             Text("播放列表").font(.title3.bold())
                             Spacer()
-                            Toggle("自动连播", isOn: $autoplay).toggleStyle(.switch).controlSize(.small)
+                            HStack(spacing: 8) {
+                                Text("自动连播").font(.caption).foregroundStyle(.secondary)
+                                AppSwitch(isOn: $autoplay, label: "自动连播")
+                            }
                         }
                         LocalVideoList(playlist: playlist)
                     }
@@ -89,7 +92,7 @@ struct LocalWatchView: View {
                     HStack {
                         Button("重试", action: play)
                         if let next { Button("下一个视频", action: next) }
-                    }.buttonStyle(.bordered)
+                    }.buttonStyle(.appSecondary)
                 }
             } else if ready {
                 VideoControls(player: player, attempt: attempt, online: nil, previous: previous,

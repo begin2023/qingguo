@@ -34,3 +34,17 @@ struct HoverStyle: ButtonStyle {
             .animation(.easeOut(duration: 0.12), value: hover)
     }
 }
+
+struct AppSecondaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 14).frame(height: 34)
+            .background(.primary.opacity(configuration.isPressed ? 0.13 : 0.07), in: Capsule())
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+    }
+}
+
+extension ButtonStyle where Self == AppSecondaryButtonStyle {
+    static var appSecondary: AppSecondaryButtonStyle { AppSecondaryButtonStyle() }
+}

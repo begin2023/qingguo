@@ -193,8 +193,8 @@ struct VideoControls: View {
             }
             button(muted || volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", muted ? "取消静音" : "静音", key: "M", action: toggleMute)
             if !compact {
-                Slider(value: Binding(get: { volume }, set: setVolume), in: 0...1)
-                    .controlSize(.mini).frame(width: 54).help("调整音量（↑ / ↓）")
+                AppSlider(label: "音量", value: Binding(get: { Double(volume) }, set: { setVolume(Float($0)) }), in: 0...1)
+                    .frame(width: 54).help("调整音量（↑ / ↓）")
             }
             rateButton
             if let online {

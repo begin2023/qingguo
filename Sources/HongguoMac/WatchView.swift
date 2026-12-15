@@ -33,6 +33,7 @@ struct WatchView: View {
     @ViewState private var lastProgress = ContinuousClock.now
     @ViewState private var lastPosition = 0.0
     @ViewState private var lastState: AVPlayer.TimeControlStatus?
+    @ViewState private var showingHeaderQuality = false
 
     private var lowerQuality: Int? {
         available.drop(while: { $0 > quality }).dropFirst().first
@@ -167,11 +168,30 @@ struct WatchView: View {
                 SeasonMenu(seriesID: drama.id)
             }
             if movie == nil && !available.isEmpty {
-                Menu("清晰度") {
-                    ForEach(available, id: \.self) { value in
-                        Button("\(String(value))p") { quality = value }
+                Button { showingHeaderQuality.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Text("\(quality)p").font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
                     }
-                }.fixedSize().help("更换清晰度")
+                    .padding(.horizontal, 10).frame(height: 34)
+                    .background(.primary.opacity(0.06), in: Capsule())
+                    .contentShape(Rectangle())
+                }.buttonStyle(HoverStyle()).fixedSize().help("更换清晰度")
+                    .popover(isPresented: $showingHeaderQuality, arrowEdge: .bottom) {
+                        PlayerOptionPanel(
+                            options: available,
+                            selection: quality,
+                            title: { "\(String($0))p" },
+                            help: { "切换到 \(String($0))p" }
+                        ) { value in
+                            showingHeaderQuality = false
+                            quality = value
+                        }
+                        .padding(8)
+                        .presentationBackground(.clear)
+                        .preferredColorScheme(.dark)
+                    }
+                    .onDisappear { showingHeaderQuality = false }
             }
             SettingsLink { Image(systemName: "gearshape").font(.title3).frame(width: 32, height: 32) }
                 .buttonStyle(HoverStyle()).help("播放与缓存设置")
@@ -209,7 +229,10 @@ struct WatchView: View {
                 Text("选集").font(.title3.bold())
                 Text("\(episodes.count) 集").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Toggle("自动连播", isOn: $autoplay).toggleStyle(.switch).controlSize(.small)
+                HStack(spacing: 8) {
+                    Text("自动连播").font(.caption).foregroundStyle(.secondary)
+                    AppSwitch(isOn: $autoplay, label: "自动连播")
+                }
             }
             EpisodePicker(episodes: episodes, current: current, select: select)
         }
