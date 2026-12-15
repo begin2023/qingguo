@@ -25,6 +25,7 @@ struct VideoControls: View {
     let next: (() -> Void)?
     @Binding var ended: Bool
     @Binding var mode: PictureMode
+    @Binding var playbackRate: Double
     @Environment(WindowState.self) private var window
     @ViewState private var seconds: Double = 0
     @ViewState private var duration: Double = 0
@@ -37,6 +38,8 @@ struct VideoControls: View {
         return Int(max(0, end - seconds))
     }
     @ViewState private var lastMotion = Date()
+    @ViewState private var hoveringVideo = false
+    @ViewState private var cursorHidden = false
     @ViewState private var hoveringControls = false
     @ViewState private var visible = true
     @ViewState private var showingQuality = false
@@ -52,7 +55,8 @@ struct VideoControls: View {
         return PlaybackActions(
             playPause: togglePlayback, skip: skip, adjustVolume: adjustVolume, mute: toggleMute,
             previous: previous, next: next,
-            danmaku: online == nil ? nil : { danmakuEnabled.toggle() }, fullscreen: window.toggleFullscreen
+            danmaku: online == nil ? nil : { danmakuEnabled.toggle() }, fullscreen: window.toggleFullscreen,
+            playbackRate: PlaybackRate.resolve(playbackRate), setPlaybackRate: setPlaybackRate
         )
     }
 
@@ -103,12 +107,31 @@ struct VideoControls: View {
             Diagnostics.record("danmaku.toggle", attempt: attempt, ["enabled": String(danmakuEnabled)])
         }
         .onContinuousHover { phase in
-            if case .active = phase { lastMotion = Date(); visible = true }
+            setCursorHidden(false)
+            switch phase {
+            case .active:
+                hoveringVideo = true
+                lastMotion = Date()
+                visible = true
+            case .ended:
+                hoveringVideo = false
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
+            if notification.object as? NSWindow === window.window { setCursorHidden(false) }
+        }
+        .onDisappear {
+            hoveringVideo = false
+            setCursorHidden(false)
         }
         .onAppear {
             volume = player.volume
             muted = player.isMuted
+            player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
             update()
+        }
+        .onChange(of: playbackRate) {
+            player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
         }
         .onReceive(Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()) { _ in update() }
     }
@@ -118,6 +141,7 @@ struct VideoControls: View {
             button("backward.end.fill", online == nil ? "上一个视频" : "上一集", key: "⌘←") { previous?() }.disabled(previous == nil)
             button(playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放", key: "空格", action: togglePlayback)
             button("forward.end.fill", online == nil ? "下一个视频" : "下一集", key: "⌘→") { next?() }.disabled(next == nil)
+            PlaybackRateMenu(rate: PlaybackRate.resolve(playbackRate), select: setPlaybackRate)
             Text("\(time(seconds)) / \(time(duration))").font(.caption.monospacedDigit())
             if let online {
                 Text(compact ? "缓冲 \(ahead)s" : "已缓冲 \(ahead) 秒").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -189,10 +213,17 @@ struct VideoControls: View {
         }
     }
 
+    private func setCursorHidden(_ hidden: Bool) {
+        guard hidden != cursorHidden else { return }
+        NSCursor.setHiddenUntilMouseMoves(hidden)
+        cursorHidden = hidden
+    }
+
     private func update() {
         if feedback != nil, Date() >= feedbackUntil { feedback = nil }
         playing = player.timeControlStatus != .paused
         visible = showingEpisodes || showingQuality || showingDanmakuSettings || !playing || hoveringControls || Date().timeIntervalSince(lastMotion) < 2.5
+        setCursorHidden(hoveringVideo && !visible && !ended && player.timeControlStatus == .playing && window.window?.isKeyWindow == true)
         guard let item = player.currentItem, item.duration.seconds.isFinite else { return }
         duration = max(0, item.duration.seconds)
         if (item.asset as? AVURLAsset)?.url.isFileURL == true {
@@ -243,6 +274,13 @@ struct VideoControls: View {
         muted = false
     }
 
+    private func setPlaybackRate(_ rate: PlaybackRate) {
+        playbackRate = rate.rawValue
+        player.applyPlaybackRate(rate)
+        showFeedback("播放速度 \(rate.label)")
+        Diagnostics.record("player.rate", attempt: attempt, ["rate": String(rate.rawValue)])
+    }
+
     private func adjustVolume(_ delta: Int) {
         let percent = Int((volume * 100).rounded()) + delta
         setVolume(Float(percent) / 100)
@@ -256,6 +294,7 @@ struct VideoControls: View {
     }
 
     private func togglePlayback() {
+        lastMotion = Date()
         if showingQuality { showingQuality = false; return }
         if player.timeControlStatus == .paused {
             if ended || (duration > 0 && seconds >= duration - 0.1) {

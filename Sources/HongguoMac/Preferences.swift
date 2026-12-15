@@ -27,6 +27,7 @@ struct Preferences: View {
     @AppStorage("quality") private var quality = Limits.quality
     @AppStorage("preload") private var preload = true
     @AppStorage("autoplay") private var autoplay = true
+    @AppStorage("playbackRate") private var playbackRate = PlaybackRate.normal.rawValue
     @ViewState private var imageBytes = 0
     @ViewState private var videoBytes = 0
     @Environment(\.colorScheme) private var scheme
@@ -78,6 +79,23 @@ struct Preferences: View {
                                     .background(quality == value ? Color.coral : .clear, in: RoundedRectangle(cornerRadius: 8))
                                     .contentShape(Rectangle())
                             }.help("优先播放 \(String(value))p，缺少该档位时优先向下匹配")
+                        }
+                    }.padding(3).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+                }
+                Divider()
+                HStack {
+                    Text("播放速度")
+                    Spacer()
+                    HStack(spacing: 2) {
+                        ForEach(PlaybackRate.allCases, id: \.rawValue) { rate in
+                            Button { playbackRate = rate.rawValue } label: {
+                                Text(rate.label).font(.system(size: 12, weight: .semibold).monospacedDigit())
+                                    .frame(width: 46, height: 29)
+                                    .foregroundStyle(playbackRate == rate.rawValue ? Color.white : .primary)
+                                    .background(playbackRate == rate.rawValue ? Color.coral : .clear,
+                                                in: RoundedRectangle(cornerRadius: 8))
+                                    .contentShape(Rectangle())
+                            }.help("以 \(rate.label) 速度播放")
                         }
                     }.padding(3).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
                 }

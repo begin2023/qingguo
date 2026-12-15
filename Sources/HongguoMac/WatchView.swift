@@ -23,6 +23,7 @@ struct WatchView: View {
     @AppStorage("quality") private var quality = Limits.quality
     @AppStorage("diskMB") private var disk = Limits.disk
     @AppStorage("autoplay") private var autoplay = true
+    @AppStorage("playbackRate") private var playbackRate = PlaybackRate.normal.rawValue
 
     @ViewState private var ended = false
     @ViewState private var ready = false
@@ -64,7 +65,8 @@ struct WatchView: View {
                                                           episodes: episodes, current: current, select: select, quality: $quality)
                         VideoControls(player: player, attempt: request, online: online,
                                       previous: previous.map { episode in { select(episode) } },
-                                      next: next.map { episode in { select(episode) } }, ended: $ended, mode: $mode)
+                                      next: next.map { episode in { select(episode) } }, ended: $ended, mode: $mode,
+                                      playbackRate: $playbackRate)
                         if buffering { ProgressView("正在缓冲").allowsHitTesting(false) }
                     } else {
                         VStack(spacing: 16) {
@@ -105,6 +107,9 @@ struct WatchView: View {
         .onChange(of: preload) { if !preload { discardPreload() } }
         .onChange(of: quality) {
             reload("quality", paused: ready && !ended && player.timeControlStatus == .paused)
+        }
+        .onChange(of: playbackRate) {
+            player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { notification in
             guard let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
@@ -302,6 +307,7 @@ struct WatchView: View {
             ready = true
             lastProgress = .now
             lastPosition = player.currentTime().seconds
+            player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
             if !resumePaused { player.play() }
             Diagnostics.record("player.ready", attempt: attempt, ["elapsed": started.duration(to: .now).description,
                 "duration": String(duration), "paused": String(resumePaused), "size": NSStringFromSize(item.presentationSize)])

@@ -10,6 +10,8 @@ struct PlaybackActions: FocusedValueKey {
     let next: (() -> Void)?
     let danmaku: (() -> Void)?
     let fullscreen: () -> Void
+    let playbackRate: PlaybackRate
+    let setPlaybackRate: (PlaybackRate) -> Void
 }
 
 extension FocusedValues {
@@ -38,6 +40,20 @@ struct PlaybackCommands: Commands {
                 Button("调高音量") { actions?.adjustVolume(5) }.keyboardShortcut(.upArrow, modifiers: [])
                 Button("调低音量") { actions?.adjustVolume(-5) }.keyboardShortcut(.downArrow, modifiers: [])
                 Button("切换静音") { actions?.mute() }.keyboardShortcut("m", modifiers: [])
+                Divider()
+                Menu("播放速度") {
+                    ForEach(PlaybackRate.allCases, id: \.rawValue) { rate in
+                        Button {
+                            actions?.setPlaybackRate(rate)
+                        } label: {
+                            if actions?.playbackRate == rate {
+                                Label(rate.label, systemImage: "checkmark")
+                            } else {
+                                Text(rate.label)
+                            }
+                        }
+                    }
+                }
                 Divider()
                 Button("显示或隐藏弹幕") { actions?.danmaku?() }.keyboardShortcut("d", modifiers: [])
                     .disabled(actions?.danmaku == nil)

@@ -4,9 +4,16 @@ cd "$(dirname "$0")"
 bash build-player.sh
 swift build -c release
 products=$(swift build -c release --show-bin-path)
-app="dist/果果.app"
+app="/Applications/果果.app"
+if [[ -e "$app" ]]; then
+    bundle_id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
+    if [[ "$bundle_id" != "$(plutil -extract CFBundleIdentifier raw Info.plist)" ]]; then
+        echo "同名应用的 Bundle ID 不匹配，已停止安装" >&2
+        exit 1
+    fi
+fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp -f "$products/HongguoMac" .build/player/PlayerHelper "$app/Contents/MacOS/"
+install -m 755 "$products/HongguoMac" .build/player/PlayerHelper "$app/Contents/MacOS/"
 rm -f "$app/Contents/Resources/Guomu.icns"
 cp Guoguo.icns "$app/Contents/Resources/"
 cp Resources/Emoji.json Resources/Unicode-LICENSE.txt "$app/Contents/Resources/"

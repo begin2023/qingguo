@@ -6,6 +6,7 @@ struct LocalWatchView: View {
     let index: Int
     @Environment(WindowState.self) private var window
     @AppStorage("autoplay") private var autoplay = true
+    @AppStorage("playbackRate") private var playbackRate = PlaybackRate.normal.rawValue
     @ViewState private var showList = true
     @ViewState private var mode = PictureMode.fit
     @ViewState private var player = AVPlayer()
@@ -53,6 +54,9 @@ struct LocalWatchView: View {
         .onChange(of: playlist.files.count) {
             if ended && autoplay { next?() }
         }
+        .onChange(of: playbackRate) {
+            player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
+        }
         .onDisappear { stop() }
     }
 
@@ -89,7 +93,7 @@ struct LocalWatchView: View {
                 }
             } else if ready {
                 VideoControls(player: player, attempt: attempt, online: nil, previous: previous,
-                              next: next, ended: $ended, mode: $mode).id(attempt)
+                              next: next, ended: $ended, mode: $mode, playbackRate: $playbackRate).id(attempt)
             } else {
                 ProgressView("正在打开视频")
             }
@@ -105,6 +109,7 @@ struct LocalWatchView: View {
             if item.status == .failed { fail() }
             if item.status == .readyToPlay && !ready {
                 ready = true
+                player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
                 player.play()
             }
         }
