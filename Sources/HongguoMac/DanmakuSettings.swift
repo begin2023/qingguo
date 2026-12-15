@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DanmakuSettings: View {
+    let close: () -> Void
     @AppStorage("danmakuEnabled") private var enabled = true
     @AppStorage("danmakuSize") private var fontSize = 19
     @AppStorage("danmakuArea") private var area = 25
@@ -12,6 +13,7 @@ struct DanmakuSettings: View {
                 Text("弹幕设置").font(.system(size: 16, weight: .bold))
                 Spacer()
                 Toggle("显示弹幕", isOn: $enabled).toggleStyle(.switch).labelsHidden().controlSize(.small)
+                PlayerPanelCloseButton(action: close)
             }
             Divider()
             HStack {
@@ -40,6 +42,8 @@ struct DanmakuSettings: View {
             }
         }
         .frame(width: 258).padding(18).tint(.coral)
-        .background(Color.canvas).presentationBackground(Color.canvas).preferredColorScheme(.dark)
+        .foregroundStyle(.white)
+        .playerPanelSurface(cornerRadius: 16)
+        .preferredColorScheme(.dark)
     }
 }

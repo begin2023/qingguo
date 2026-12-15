@@ -66,9 +66,13 @@ struct PlaybackCommands: Commands {
 // Keep the repeat rate predictable across macOS keyboard repeat settings.
 struct SeekKeys: NSViewRepresentable {
     let skip: (Double) -> Void
+    let canSeek: Bool
+    let dismissPanel: () -> Bool
 
     @MainActor final class Reader: NSView {
         var skip: ((Double) -> Void)?
+        var canSeek = true
+        var dismissPanel: (() -> Bool)?
         private var monitor: Any?
         private var repeatedSeek: Task<Void, Never>?
         private var held: UInt16?
@@ -88,7 +92,14 @@ struct SeekKeys: NSViewRepresentable {
                 if event.keyCode == held { stop() }
                 return false
             }
+            if window?.isKeyWindow == true, event.window === window, event.keyCode == 53,
+               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+               dismissPanel?() == true {
+                stop()
+                return true
+            }
             guard window?.isKeyWindow == true, event.window === window, !(window?.firstResponder is NSTextView),
+                  canSeek,
                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
                   let arrow = event.specialKey, arrow == .leftArrow || arrow == .rightArrow else { return false }
             if event.isARepeat { return held == event.keyCode }
@@ -99,7 +110,7 @@ struct SeekKeys: NSViewRepresentable {
             skip?(delta)
             repeatedSeek = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(420))
-                while !Task.isCancelled, self?.window?.isKeyWindow == true {
+                while !Task.isCancelled, self?.window?.isKeyWindow == true, self?.canSeek == true {
                     self?.skip?(delta)
                     try? await Task.sleep(for: .milliseconds(220))
                 }
@@ -119,9 +130,18 @@ struct SeekKeys: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
         }
+
+        func cancelSeeking() {
+            stop()
+        }
     }
 
     func makeNSView(context: Context) -> Reader { Reader() }
-    func updateNSView(_ view: Reader, context: Context) { view.skip = skip }
+    func updateNSView(_ view: Reader, context: Context) {
+        view.skip = skip
+        view.canSeek = canSeek
+        view.dismissPanel = dismissPanel
+        if !canSeek { view.cancelSeeking() }
+    }
     static func dismantleNSView(_ view: Reader, coordinator: ()) { view.detach() }
 }

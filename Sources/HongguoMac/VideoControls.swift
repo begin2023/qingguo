@@ -42,16 +42,14 @@ struct VideoControls: View {
     @ViewState private var cursorHidden = false
     @ViewState private var hoveringControls = false
     @ViewState private var visible = true
-    @ViewState private var showingQuality = false
     @ViewState private var compact = false
-    @ViewState private var showingEpisodes = false
-    @ViewState private var showingDanmakuSettings = false
+    @ViewState private var activePanel: PlayerPanel?
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
     @ViewState private var feedback: String?
     @ViewState private var feedbackUntil = Date.distantPast
 
     private var playbackActions: PlaybackActions? {
-        guard !showingEpisodes, !showingDanmakuSettings else { return nil }
+        guard activePanel == nil else { return nil }
         return PlaybackActions(
             playPause: togglePlayback, skip: skip, adjustVolume: adjustVolume, mute: toggleMute,
             previous: previous, next: next,
@@ -63,8 +61,14 @@ struct VideoControls: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.clear.contentShape(Rectangle())
-                .onTapGesture(count: 2) { window.maximize() }
-                .onTapGesture { togglePlayback() }
+                .onTapGesture(count: 2) {
+                    activePanel = nil
+                    window.maximize()
+                }
+                .onTapGesture {
+                    if activePanel != nil { activePanel = nil }
+                    else { togglePlayback() }
+                }
             if danmakuEnabled, !ended, let online, let current = online.current, let item = player.currentItem {
                 DanmakuOverlay(item: item, seriesID: online.seriesID, episodeID: current.id, attempt: attempt, seconds: seconds)
                     .id(attempt)
@@ -79,12 +83,26 @@ struct VideoControls: View {
                 PlaybackTimeline(position: seconds, duration: duration, buffered: buffered, seek: seek)
                 toolbar(compact: compact)
                     .onGeometryChange(for: Bool.self) { $0.size.width < 685 } action: { compact = $0 }
-                    .overlay(alignment: .bottomTrailing) { qualityPicker }
             }
             .padding(.horizontal, 18).padding(.bottom, 14).padding(.top, 26)
             .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom))
             .onHover { hoveringControls = $0 }
             .opacity(visible ? 1 : 0).allowsHitTesting(visible)
+        }
+        .overlayPreferenceValue(PlayerPanelAnchorKey.self) { anchors in
+            GeometryReader { proxy in
+                if let activePanel, let anchor = anchors[activePanel] {
+                    let frame = proxy[anchor]
+                    let trailing = min(max(0, proxy.size.width - frame.maxX),
+                                       max(0, proxy.size.width - activePanel.width))
+                    playerPanel(activePanel)
+                        .fixedSize()
+                        .padding(.trailing, trailing)
+                        .padding(.bottom, proxy.size.height - frame.minY + 8)
+                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottomTrailing)
+                }
+            }
+            .allowsHitTesting(activePanel != nil)
         }
         .overlay(alignment: .bottom) {
             if let feedback {
@@ -96,11 +114,9 @@ struct VideoControls: View {
         }
         .focusedSceneValue(\.playback, playbackActions)
         .background {
-            if !showingEpisodes && !showingDanmakuSettings { SeekKeys(skip: skip) }
+            SeekKeys(skip: skip, canSeek: activePanel == nil, dismissPanel: dismissPanel)
         }
         .environment(\.colorScheme, .dark)
-        .onChange(of: showingEpisodes) { if showingEpisodes { showingQuality = false } }
-        .onChange(of: showingDanmakuSettings) { if showingDanmakuSettings { showingQuality = false } }
         .onChange(of: danmakuEnabled) {
             guard online != nil else { return }
             showFeedback(danmakuEnabled ? "弹幕已开启" : "弹幕已关闭")
@@ -138,9 +154,15 @@ struct VideoControls: View {
 
     private func toolbar(compact: Bool) -> some View {
         HStack(spacing: compact ? 4 : 11) {
-            button("backward.end.fill", online == nil ? "上一个视频" : "上一集", key: "⌘←") { previous?() }.disabled(previous == nil)
+            button("backward.end.fill", online == nil ? "上一个视频" : "上一集", key: "⌘←") {
+                activePanel = nil
+                previous?()
+            }.disabled(previous == nil)
             button(playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放", key: "空格", action: togglePlayback)
-            button("forward.end.fill", online == nil ? "下一个视频" : "下一集", key: "⌘→") { next?() }.disabled(next == nil)
+            button("forward.end.fill", online == nil ? "下一个视频" : "下一集", key: "⌘→") {
+                activePanel = nil
+                next?()
+            }.disabled(next == nil)
             Text("\(time(seconds)) / \(time(duration))").font(.caption.monospacedDigit())
             if let online {
                 Text(compact ? "缓冲 \(ahead)s" : "已缓冲 \(ahead) 秒").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -160,11 +182,13 @@ struct VideoControls: View {
                             .padding(.leading, 7).frame(height: 26).contentShape(Rectangle())
                     }.buttonStyle(HoverStyle()).help(danmakuEnabled ? "关闭弹幕（D）" : "开启弹幕（D）")
                         .accessibilityLabel(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
-                    Button { showingDanmakuSettings.toggle() } label: {
+                    Button { togglePanel(.danmaku) } label: {
                         Image(systemName: "chevron.up").font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(activePanel == .danmaku ? Color.coral : .white.opacity(0.85))
+                            .rotationEffect(.degrees(activePanel == .danmaku ? 180 : 0))
                             .frame(width: 19, height: 26).contentShape(Rectangle())
                     }.buttonStyle(HoverStyle()).help("弹幕设置").accessibilityLabel("弹幕设置")
-                        .popover(isPresented: $showingDanmakuSettings, arrowEdge: .top) { DanmakuSettings() }
+                        .playerPanelAnchor(.danmaku)
                 }.background(.white.opacity(0.13), in: Capsule())
             }
             button(muted || volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", muted ? "取消静音" : "静音", key: "M", action: toggleMute)
@@ -172,12 +196,20 @@ struct VideoControls: View {
                 Slider(value: Binding(get: { volume }, set: setVolume), in: 0...1)
                     .controlSize(.mini).frame(width: 54).help("调整音量（↑ / ↓）")
             }
-            PlaybackRateMenu(rate: PlaybackRate.resolve(playbackRate), select: setPlaybackRate)
+            rateButton
             if let online {
-                EpisodeMenu(episodes: online.episodes, current: online.current, select: online.select, presented: $showingEpisodes)
-                Button(online.definition) { showingQuality.toggle() }
-                    .font(.system(size: 12, weight: .bold)).padding(.horizontal, 9).padding(.vertical, 5)
+                Button { togglePanel(.episodes) } label: {
+                    Label("选集", systemImage: "square.grid.2x2").font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(activePanel == .episodes ? Color.coral : .white)
+                        .fixedSize().frame(height: 26).contentShape(Rectangle())
+                }.buttonStyle(HoverStyle()).help("打开选集列表")
+                    .playerPanelAnchor(.episodes)
+                Button(online.definition) { togglePanel(.quality) }
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(activePanel == .quality ? Color.coral : .white)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(.white.opacity(0.15), in: Capsule()).fixedSize().help("切换清晰度并记住偏好")
+                    .playerPanelAnchor(.quality)
             }
             button(mode == .fit ? "arrow.left.and.right" : "aspectratio", mode == .fit ? "拉伸至窗口大小" : "恢复原始比例") {
                 mode = mode == .fit ? .stretch : .fit
@@ -192,25 +224,69 @@ struct VideoControls: View {
         }
     }
 
-    @ViewBuilder private var qualityPicker: some View {
-        if showingQuality, let online {
-            VStack(spacing: 3) {
-                ForEach(online.resolutions, id: \.self) { value in
-                    Button {
-                        showingQuality = false
-                        online.quality = value
-                    } label: {
-                        Text("\(String(value))p").font(.headline)
-                            .frame(width: 88, height: 31)
-                            .background(value == online.quality ? Color.coral : .clear, in: RoundedRectangle(cornerRadius: 7))
-                            .contentShape(Rectangle())
-                    }.help("切换到 \(String(value))p")
+    private var rateButton: some View {
+        Button { togglePanel(.speed) } label: {
+            Text(PlaybackRate.resolve(playbackRate).label)
+                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .foregroundStyle(activePanel == .speed ? Color.coral : .white)
+                .padding(.horizontal, 8).frame(height: 26)
+                .background(.white.opacity(0.13), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(HoverStyle())
+        .help("播放速度")
+        .accessibilityLabel("播放速度 \(PlaybackRate.resolve(playbackRate).label)")
+        .playerPanelAnchor(.speed)
+    }
+
+    @ViewBuilder private func playerPanel(_ panel: PlayerPanel) -> some View {
+        switch panel {
+        case .speed:
+            PlayerOptionPanel(
+                options: PlaybackRate.allCases,
+                selection: PlaybackRate.resolve(playbackRate),
+                title: { $0.label },
+                help: { "以 \($0.label) 速度播放" },
+                select: setPlaybackRate
+            )
+        case .quality:
+            if let online {
+                PlayerOptionPanel(
+                    options: online.resolutions,
+                    selection: online.quality,
+                    title: { "\(String($0))p" },
+                    help: { "切换到 \(String($0))p" }
+                ) { value in
+                    activePanel = nil
+                    online.quality = value
                 }
             }
-            .padding(6).background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: 11))
-            .padding(.trailing, window.fullscreen ? 45 : 76).padding(.bottom, 50)
-            .fixedSize()
+        case .episodes:
+            if let online {
+                EpisodePanel(episodes: online.episodes, current: online.current, close: { activePanel = nil }) { episode in
+                    activePanel = nil
+                    online.select(episode)
+                }
+            }
+        case .danmaku:
+            if online != nil {
+                DanmakuSettings(close: { activePanel = nil })
+            }
         }
+    }
+
+    private func togglePanel(_ panel: PlayerPanel) {
+        lastMotion = Date()
+        activePanel = activePanel == panel ? nil : panel
+        visible = true
+    }
+
+    private func dismissPanel() -> Bool {
+        guard activePanel != nil else { return false }
+        activePanel = nil
+        lastMotion = Date()
+        visible = true
+        return true
     }
 
     private func setCursorHidden(_ hidden: Bool) {
@@ -222,7 +298,7 @@ struct VideoControls: View {
     private func update() {
         if feedback != nil, Date() >= feedbackUntil { feedback = nil }
         playing = player.timeControlStatus != .paused
-        visible = showingEpisodes || showingQuality || showingDanmakuSettings || !playing || hoveringControls || Date().timeIntervalSince(lastMotion) < 2.5
+        visible = activePanel != nil || !playing || hoveringControls || Date().timeIntervalSince(lastMotion) < 2.5
         setCursorHidden(hoveringVideo && !visible && !ended && player.timeControlStatus == .playing && window.window?.isKeyWindow == true)
         guard let item = player.currentItem, item.duration.seconds.isFinite else { return }
         duration = max(0, item.duration.seconds)
@@ -275,6 +351,7 @@ struct VideoControls: View {
     }
 
     private func setPlaybackRate(_ rate: PlaybackRate) {
+        activePanel = nil
         playbackRate = rate.rawValue
         player.applyPlaybackRate(rate)
         showFeedback("播放速度 \(rate.label)")
@@ -295,7 +372,7 @@ struct VideoControls: View {
 
     private func togglePlayback() {
         lastMotion = Date()
-        if showingQuality { showingQuality = false; return }
+        activePanel = nil
         if player.timeControlStatus == .paused {
             if ended || (duration > 0 && seconds >= duration - 0.1) {
                 Diagnostics.record("player.replay", attempt: attempt)
@@ -312,5 +389,21 @@ struct VideoControls: View {
             Image(systemName: icon).font(.system(size: 15, weight: .medium))
                 .frame(width: 23, height: 26).contentShape(Rectangle())
         }.buttonStyle(HoverStyle()).help(key.map { "\(text)（\($0)）" } ?? text).accessibilityLabel(text)
+    }
+}
+
+private struct PlayerPanelAnchorKey: PreferenceKey {
+    static var defaultValue: [PlayerPanel: Anchor<CGRect>] { [:] }
+
+    static func reduce(value: inout [PlayerPanel: Anchor<CGRect>], nextValue: () -> [PlayerPanel: Anchor<CGRect>]) {
+        for (panel, anchor) in nextValue() {
+            value[panel] = anchor
+        }
+    }
+}
+
+private extension View {
+    func playerPanelAnchor(_ panel: PlayerPanel) -> some View {
+        anchorPreference(key: PlayerPanelAnchorKey.self, value: .bounds) { [panel: $0] }
     }
 }

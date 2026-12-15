@@ -113,3 +113,28 @@ struct EpisodeMenu: View {
         }
     }
 }
+
+struct EpisodePanel: View {
+    let episodes: [Episode]
+    let current: Episode?
+    let close: () -> Void
+    let select: (Episode) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("选集").font(.system(size: 17, weight: .bold))
+                Text("共 \(episodes.count) 集").font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.76))
+                Spacer()
+                PlayerPanelCloseButton(action: close)
+            }
+            EpisodePicker(episodes: episodes, current: current) { episode in
+                select(episode)
+            }
+        }
+        .frame(width: 300, height: 396)
+        .padding(16)
+        .foregroundStyle(.white)
+        .playerPanelSurface(cornerRadius: 16)
+    }
+}

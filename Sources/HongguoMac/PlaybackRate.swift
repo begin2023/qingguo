@@ -1,5 +1,4 @@
 import AVFoundation
-import SwiftUI
 
 enum PlaybackRate: Double, CaseIterable {
     case half = 0.5
@@ -34,37 +33,5 @@ extension AVPlayer {
         let value = Float(rate.rawValue)
         defaultRate = value
         if timeControlStatus != .paused { self.rate = value }
-    }
-}
-
-struct PlaybackRateMenu: View {
-    let rate: PlaybackRate
-    let select: (PlaybackRate) -> Void
-
-    var body: some View {
-        Menu {
-            ForEach(PlaybackRate.allCases, id: \.rawValue) { option in
-                Button {
-                    select(option)
-                } label: {
-                    if option == rate {
-                        Label(option.label, systemImage: "checkmark")
-                    } else {
-                        Text(option.label)
-                    }
-                }
-            }
-        } label: {
-            Text(rate.label)
-                .font(.system(size: 12, weight: .bold).monospacedDigit())
-                .padding(.horizontal, 8).frame(height: 26)
-                .background(.white.opacity(0.13), in: Capsule())
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("播放速度")
-        .accessibilityLabel("播放速度 \(rate.label)")
     }
 }
