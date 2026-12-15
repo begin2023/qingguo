@@ -4,6 +4,7 @@ import SwiftUI
 struct LocalWatchView: View {
     let playlist: LocalPlaylist
     let index: Int
+    var queue: [LocalVideo]? = nil
     @Environment(WindowState.self) private var window
     @AppStorage("autoplay") private var autoplay = true
     @AppStorage("playbackRate") private var playbackRate = PlaybackRate.normal.rawValue
@@ -18,26 +19,49 @@ struct LocalWatchView: View {
     @ViewState private var preparing = false
     @ViewState private var failed = false
     @ViewState private var loadedFile: URL?
+    @ViewState private var sidebarQuery = ""
     @FocusState private var retryFocused: Bool
+    @FocusState private var sidebarSearching: Bool
 
     private var file: URL { playlist.files[index].url }
+    private var queueFiles: [LocalVideo] { queue ?? playlist.files }
+    private var sidebarFiles: [LocalVideo] {
+        let terms = sidebarQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !terms.isEmpty else { return queueFiles }
+        return queueFiles.filter { video in
+            let searchable = "\(video.url.lastPathComponent) \(playlist.relativePath(for: video))"
+            return terms.allSatisfy { searchable.localizedCaseInsensitiveContains($0) }
+        }
+    }
+    private var activeQueue: [LocalVideo] {
+        guard !sidebarQuery.isEmpty else { return queueFiles }
+        let activeID = playlist.files[index].id
+        return sidebarFiles.contains { $0.id == activeID } ? sidebarFiles : []
+    }
+    private var queueIndex: Int? {
+        let activeID = playlist.files[index].id
+        return activeQueue.firstIndex { $0.id == activeID }
+    }
     private var previous: (() -> Void)? {
-        guard index > 0 else { return nil }
-        return { playlist.current = index - 1 }
+        guard let current = queueIndex, current > 0 else { return nil }
+        let target = activeQueue[current - 1]
+        return { play(target) }
     }
     private var next: (() -> Void)? {
-        guard index + 1 < playlist.files.count else { return nil }
-        return { playlist.current = index + 1 }
+        guard let current = queueIndex, current + 1 < activeQueue.count else { return nil }
+        let target = activeQueue[current + 1]
+        return { play(target) }
     }
 
     var body: some View {
+        let visibleSidebarFiles = sidebarFiles
         VStack(spacing: 0) {
             if !window.fullscreen { header }
             HStack(spacing: 16) {
                 video
                     .environment(\.colorScheme, .dark)
                     .clipShape(RoundedRectangle(cornerRadius: window.fullscreen ? 0 : 16))
-                if showList && !window.fullscreen && playlist.files.count > 1 {
+                if showList && !window.fullscreen && queueFiles.count > 1 {
                     VStack(spacing: 14) {
                         HStack {
                             Text("播放列表").font(.title3.bold())
@@ -47,7 +71,36 @@ struct LocalWatchView: View {
                                 AppSwitch(isOn: $autoplay, label: "自动连播")
                             }
                         }
-                        LocalVideoList(playlist: playlist, minimumCardWidth: 116)
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("搜索播放列表", text: $sidebarQuery)
+                                .textFieldStyle(.plain)
+                                .focused($sidebarSearching)
+                            if !sidebarQuery.isEmpty {
+                                Button { sidebarQuery = "" } label: {
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                }
+                                .help("清空播放列表搜索")
+                            }
+                        }
+                        .padding(.horizontal, 10).frame(height: 32)
+                        .background(.primary.opacity(0.055), in: Capsule())
+                        .overlay(Capsule().stroke(sidebarSearching ? Color.coral : Color.primary.opacity(0.06)))
+                        .background {
+                            Button("搜索播放列表") { sidebarSearching = true }
+                                .keyboardShortcut("f")
+                                .buttonStyle(.plain)
+                                .frame(width: 0, height: 0)
+                                .opacity(0)
+                                .accessibilityHidden(true)
+                        }
+                        if visibleSidebarFiles.isEmpty {
+                            Text("没有找到匹配的视频")
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            LocalVideoList(playlist: playlist, files: visibleSidebarFiles, minimumCardWidth: 116)
+                        }
                     }
                     .padding(16).frame(width: 300)
                     .background(.primary.opacity(0.036), in: RoundedRectangle(cornerRadius: 18))
@@ -83,7 +136,7 @@ struct LocalWatchView: View {
             }.buttonStyle(HoverStyle()).help("返回本地播放（Esc）").accessibilityLabel("返回")
             Text(file.lastPathComponent).font(.system(size: 17, weight: .bold)).lineLimit(1).truncationMode(.middle)
             Spacer()
-            if playlist.files.count > 1 {
+            if queueFiles.count > 1 {
                 Button { showList.toggle() } label: {
                     Label(showList ? "收起列表" : "展开列表", systemImage: "sidebar.right")
                         .padding(.horizontal, 12).frame(height: 34).background(.primary.opacity(0.06), in: Capsule())
@@ -171,6 +224,11 @@ struct LocalWatchView: View {
             guard let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
             fail()
         }
+    }
+
+    private func play(_ video: LocalVideo) {
+        guard let target = playlist.files.firstIndex(where: { $0.id == video.id }) else { return }
+        playlist.current = target
     }
 
     private func play() {

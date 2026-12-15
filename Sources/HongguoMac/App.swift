@@ -34,8 +34,9 @@ struct HongguoApp: App {
             .preferredColorScheme(appearance.scheme)
             .tint(.coral)
             .task(id: memory) {
-                await PosterCache.shared.resize(megabytes: memory)
-                await LocalThumbnailStore.shared.resize(megabytes: memory)
+                let budget = CoverMemoryBudget.split(totalMB: memory)
+                await PosterCache.shared.resize(megabytes: budget.poster)
+                await LocalThumbnailStore.shared.resize(megabytes: budget.local)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                 Diagnostics.record("app.terminate")
@@ -88,19 +89,24 @@ struct Browser: View {
     @ViewState private var historyUndo: [ProgressRecord]?
     @ViewState private var historyUndoToken = UUID()
     @ViewState private var dropTargeted = false
+    @AppStorage("localSort") private var localSort = LocalSortOrder.name.rawValue
     @FocusState private var searching: Bool
 
     var body: some View {
         let watching = library.selected != nil || local.current != nil
+        let localQueue = local.current == nil ? [] : localPlaybackQueue
         ZStack {
             HStack(spacing: 0) {
                 navigation
                 VStack(spacing: 0) {
                     header
-                    if section == .local && query.isEmpty {
+                    if section == .local {
                         LocalBrowser(playlist: local,
                                      openFiles: { chooseLocal(folder: false) },
                                      openFolder: { chooseLocal(folder: true) },
+                                     query: query,
+                                     sortOrder: localSortOrder,
+                                     onSortChange: { localSort = $0.rawValue },
                                      isActive: !watching)
                     } else {
                         ScrollView {
@@ -120,7 +126,7 @@ struct Browser: View {
             if let drama = library.selected {
                 WatchView(drama: drama).id(drama.id)
             } else if let index = local.current {
-                LocalWatchView(playlist: local, index: index)
+                LocalWatchView(playlist: local, index: index, queue: localQueue)
                     .id(local.session)
             }
         }
@@ -164,7 +170,7 @@ struct Browser: View {
                 Text("果果").font(.system(size: 23, weight: .heavy))
             }.padding(.leading, 6).padding(.bottom, 21)
             ForEach(SectionID.allCases, id: \.self) { item in
-                let active = query.isEmpty && item == section
+                let active = item == section && (item == .local || query.isEmpty)
                 if item == .saved { Divider().padding(.vertical, 12).padding(.horizontal, 12) }
                 Button {
                     resetSearch()
@@ -212,19 +218,25 @@ struct Browser: View {
 
     private var header: some View {
         HStack(spacing: 22) {
-            Text(query.isEmpty ? section.rawValue : "搜索").font(.system(size: 24, weight: .bold))
+            Text(section == .local || query.isEmpty ? section.rawValue : "搜索")
+                .font(.system(size: 24, weight: .bold))
             Spacer()
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索短剧", text: $input)
+                TextField(section == .local ? "搜索文件名或文件夹" : "搜索短剧", text: $input)
                     .textFieldStyle(.plain).focused($searching)
+                    .onChange(of: input) {
+                        if section == .local {
+                            query = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                    }
                     .onSubmit {
                         query = input.trimmingCharacters(in: .whitespacesAndNewlines)
                         searching = false
                         refreshID = UUID()
                     }
                 if input.isEmpty && query.isEmpty {
-                    Button("⌘ F") { searching = true }.keyboardShortcut("f").font(.caption)
+                    Button("⌘ F") { searching = true }.font(.caption)
                         .foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 3)
                         .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 5))
                 } else {
@@ -233,6 +245,14 @@ struct Browser: View {
             }
             .padding(.horizontal, 14).frame(width: 290, height: 38)
             .background(.primary.opacity(0.055), in: Capsule())
+            .background {
+                Button("聚焦搜索") { searching = true }
+                    .keyboardShortcut("f")
+                    .buttonStyle(.plain)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
             .overlay(Capsule().stroke(searching ? Color.coral : Color.primary.opacity(0.06)))
         }
         .padding(.horizontal, 30).frame(height: 78)
@@ -242,6 +262,21 @@ struct Browser: View {
         input = ""
         query = ""
         searching = false
+    }
+
+    private var localSortOrder: LocalSortOrder {
+        LocalSortOrder(rawValue: localSort) ?? .name
+    }
+
+    private var localPlaybackQueue: [LocalVideo] {
+        let displayed = local.files(matching: query, sortedBy: localSortOrder)
+        if let current = local.current, local.files.indices.contains(current) {
+            let active = local.files[current]
+            if !displayed.contains(where: { $0.id == active.id }) {
+                return local.files(matching: "", sortedBy: localSortOrder)
+            }
+        }
+        return displayed
     }
 
     @ViewBuilder private var content: some View {

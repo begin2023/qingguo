@@ -24,12 +24,14 @@ actor LocalThumbnailStore {
     private var waiterOrder: [UUID] = []
     private var inFlight: [String: InFlight] = [:]
 
-    private var memoryLimit = 32 * Limits.mb
+    private var memoryLimit = 8 * Limits.mb
     private var memoryCost = 0
     private var memory: [String: CGImage] = [:]
     private var memoryOrder: [String] = []
     private var failures: [String: Date] = [:]
     private var writesSinceTrim = 0
+
+    var cost: Int { memoryCost }
 
     func resize(megabytes: Int) {
         memoryLimit = max(0, min(128, megabytes)) * Limits.mb

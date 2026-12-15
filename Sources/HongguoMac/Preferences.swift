@@ -8,6 +8,14 @@ enum Limits {
     static let quality = 0
 }
 
+enum CoverMemoryBudget {
+    static func split(totalMB: Int) -> (poster: Int, local: Int) {
+        let total = max(0, min(128, totalMB))
+        let local = min(16, total / 4)
+        return (total - local, local)
+    }
+}
+
 enum Appearance: String, CaseIterable {
     case system = "跟随系统", light = "浅色", dark = "深色"
 
@@ -105,7 +113,7 @@ struct Preferences: View {
             section("缓存", icon: "internaldrive.fill") {
                 limitRow("封面内存", usage: imageBytes, limit: $memory, options: [0, 8, 16, 32, 64, 128])
                 limitRow("播放临时文件", usage: videoBytes, limit: $disk, options: [64, 128, 256, 512, 1024, 2048])
-                Text("内存上限仅计入封面缓存。临时文件上限从下次加载生效，退出播放时自动清理。")
+                Text("内存上限由在线封面和本地视频封面共享。临时文件上限从下次加载生效，退出播放时自动清理。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -114,9 +122,13 @@ struct Preferences: View {
         .background(scheme == .dark ? Color.canvas : Color(white: 0.962))
         .preferredColorScheme(appearance.scheme).buttonStyle(.plain).tint(.coral)
         .task(id: memory) {
-            await PosterCache.shared.resize(megabytes: memory)
+            let budget = CoverMemoryBudget.split(totalMB: memory)
+            await PosterCache.shared.resize(megabytes: budget.poster)
+            await LocalThumbnailStore.shared.resize(megabytes: budget.local)
             while !Task.isCancelled {
-                imageBytes = await PosterCache.shared.cost
+                let online = await PosterCache.shared.cost
+                let local = await LocalThumbnailStore.shared.cost
+                imageBytes = online + local
                 videoBytes = await Media.shared.usage()
                 try? await Task.sleep(for: .seconds(1))
             }

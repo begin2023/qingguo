@@ -2,6 +2,20 @@ import AVFoundation
 import Observation
 import UniformTypeIdentifiers
 
+enum LocalSortOrder: String, CaseIterable, Identifiable {
+    case name, modified, size
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .name: "名称"
+        case .modified: "最近修改"
+        case .size: "文件大小"
+        }
+    }
+}
+
 @MainActor @Observable
 final class LocalPlaylist {
     nonisolated static let videoTypes: [UTType] = {
@@ -42,8 +56,7 @@ final class LocalPlaylist {
         return files.firstIndex { $0.url.path == lastPlayedPath }
     }
 
-    init() {
-        let store = LocalPlaybackStore()
+    init(store: LocalPlaybackStore = LocalPlaybackStore()) {
         let state = store.load()
         self.store = store
         self.state = state
@@ -56,8 +69,14 @@ final class LocalPlaylist {
     }
 
     func open(files: [URL] = [], folder: URL? = nil) {
+        let folder = folder?.resolvingSymlinksInPath().standardizedFileURL
         restoreTask?.cancel()
         restoreTask = nil
+        if let folder, Self.sameFolder(self.folder, folder) {
+            skipped = false
+            scan(folder)
+            return
+        }
         cancelScan()
         skipped = false
         session = UUID()
@@ -84,6 +103,73 @@ final class LocalPlaylist {
         current = direct.indices.first
         persistIndex()
         persistPlayback()
+    }
+
+    func refresh() {
+        guard let folder else { return }
+        skipped = false
+        scan(folder)
+    }
+
+    func files(matching query: String, sortedBy order: LocalSortOrder) -> [LocalVideo] {
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        let matched = terms.isEmpty ? files : files.filter { video in
+            let searchable = searchableText(for: video)
+            return terms.allSatisfy { searchable.localizedCaseInsensitiveContains($0) }
+        }
+        switch order {
+        case .name:
+            return matched
+        case .modified:
+            return matched.sorted {
+                if $0.identity.modifiedAt != $1.identity.modifiedAt {
+                    return $0.identity.modifiedAt > $1.identity.modifiedAt
+                }
+                return $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending
+            }
+        case .size:
+            return matched.sorted {
+                if $0.identity.size != $1.identity.size {
+                    return $0.identity.size > $1.identity.size
+                }
+                return $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending
+            }
+        }
+    }
+
+    func relativePath(for video: LocalVideo) -> String {
+        let path = video.url.path
+        if let folder {
+            let prefix = folder.path.hasSuffix("/") ? folder.path : folder.path + "/"
+            if path.hasPrefix(prefix) {
+                return String(path.dropFirst(prefix.count))
+            }
+            let folderParts = Array(folder.pathComponents.dropFirst())
+            let fileParts = video.url.pathComponents
+            if !folderParts.isEmpty, folderParts.count <= fileParts.count {
+                for start in stride(from: fileParts.count - folderParts.count, through: 0, by: -1) {
+                    if Array(fileParts[start..<(start + folderParts.count)]) == folderParts {
+                        return fileParts[(start + folderParts.count)...].joined(separator: "/")
+                    }
+                }
+            }
+        }
+        return video.url.lastPathComponent
+    }
+
+    private func searchableText(for video: LocalVideo) -> String {
+        let relative = relativePath(for: video)
+        guard let folder else { return relative }
+        return "\(folder.lastPathComponent)/\(relative)"
+    }
+
+    private static func sameFolder(_ lhs: URL?, _ rhs: URL?) -> Bool {
+        guard let lhs, let rhs else { return false }
+        if lhs.standardizedFileURL.path == rhs.standardizedFileURL.path { return true }
+        guard let left = try? FileManager.default.attributesOfItem(atPath: lhs.path),
+              let right = try? FileManager.default.attributesOfItem(atPath: rhs.path) else { return false }
+        return (left[.systemNumber] as? NSNumber) == (right[.systemNumber] as? NSNumber)
+            && (left[.systemFileNumber] as? NSNumber) == (right[.systemFileNumber] as? NSNumber)
     }
 
     func clear() {
@@ -221,6 +307,7 @@ final class LocalPlaylist {
                 var isDirectory: ObjCBool = false
                 if manager.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue {
                     folder = URL(filePath: path, directoryHint: .isDirectory)
+                        .resolvingSymlinksInPath().standardizedFileURL
                 }
             }
             var seen = Set<String>()

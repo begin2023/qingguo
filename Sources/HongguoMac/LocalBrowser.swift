@@ -1,13 +1,22 @@
+import AppKit
 import SwiftUI
 
 struct LocalBrowser: View {
     let playlist: LocalPlaylist
     let openFiles: () -> Void
     let openFolder: () -> Void
+    let query: String
+    let sortOrder: LocalSortOrder
+    let onSortChange: (LocalSortOrder) -> Void
     let isActive: Bool
     @ViewState private var confirmingClear = false
 
+    private var displayedFiles: [LocalVideo] {
+        playlist.files(matching: query, sortedBy: sortOrder)
+    }
+
     var body: some View {
+        let files = displayedFiles
         VStack(spacing: 16) {
             if playlist.files.isEmpty {
                 Spacer()
@@ -51,9 +60,20 @@ struct LocalBrowser: View {
                                 .help("正在更新视频列表")
                                 .accessibilityLabel("正在更新视频列表")
                         }
-                        Text("共 \(playlist.files.count) 个")
+                        Text(query.isEmpty ? "共 \(playlist.files.count) 个" : "找到 \(files.count) 个")
                             .foregroundStyle(.secondary).fixedSize()
+                        Button { playlist.refresh() } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 34, height: 34)
+                                .background(.primary.opacity(0.07), in: Circle())
+                        }
+                        .disabled(playlist.folder == nil || playlist.isLoading || !isActive)
+                        .help("刷新文件夹（⌘R）")
+                        .accessibilityLabel("刷新文件夹")
+                        .keyboardShortcut("r", modifiers: .command)
                         Spacer()
+                        sortMenu
                         if let index = playlist.lastPlayedIndex {
                             let completed = playlist.progress(for: playlist.files[index].url)?.completed == true
                             Button { playlist.current = index } label: {
@@ -63,19 +83,69 @@ struct LocalBrowser: View {
                                     .foregroundStyle(.white).background(Color.coral, in: Capsule())
                             }.help(completed ? "从头播放上次的视频" : "继续播放上次的视频")
                         }
-                        importButtons
+                        openMenu
                         Button { confirmingClear = true } label: {
                             Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
                         }.help("清空播放列表")
                             .accessibilityLabel("清空播放列表")
                     }
                 }
-                LocalVideoList(playlist: playlist, loadsThumbnails: isActive)
+                if files.isEmpty {
+                    ContentUnavailableView(
+                        "没有找到匹配的视频",
+                        systemImage: "magnifyingglass",
+                        description: Text("试试文件名或子文件夹名")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    LocalVideoList(playlist: playlist, files: files, loadsThumbnails: isActive)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 30).padding(.bottom, 24)
         .onChange(of: playlist.session) { confirmingClear = false }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            ForEach(LocalSortOrder.allCases) { order in
+                Button {
+                    onSortChange(order)
+                } label: {
+                    if order == sortOrder {
+                        Label(order.label, systemImage: "checkmark")
+                    } else {
+                        Text(order.label)
+                    }
+                }
+            }
+        } label: {
+            Label(sortOrder.label, systemImage: "arrow.up.arrow.down")
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.horizontal, 11).frame(height: 34)
+                .background(.primary.opacity(0.07), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("排序方式")
+        .accessibilityLabel("排序方式：\(sortOrder.label)")
+    }
+
+    private var openMenu: some View {
+        Menu {
+            Button(action: openFiles) { Label("打开视频…", systemImage: "play.fill") }
+            Button(action: openFolder) { Label("打开文件夹…", systemImage: "folder") }
+        } label: {
+            Label("打开", systemImage: "plus")
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.horizontal, 11).frame(height: 34)
+                .background(.primary.opacity(0.07), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("打开视频或文件夹")
+        .accessibilityLabel("打开视频或文件夹")
     }
 
     private var importButtons: some View {
@@ -94,11 +164,19 @@ struct LocalBrowser: View {
 
 struct LocalVideoList: View {
     let playlist: LocalPlaylist
+    var files: [LocalVideo]? = nil
     var loadsThumbnails = true
     var minimumCardWidth: CGFloat = 158
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: minimumCardWidth), spacing: 14, alignment: .top)]
+    }
+    private var visibleFiles: [LocalVideo] { files ?? playlist.files }
+
+    private func fallbackStatus(for file: LocalVideo) -> String {
+        let parent = (playlist.relativePath(for: file) as NSString).deletingLastPathComponent
+        if !parent.isEmpty { return parent }
+        return file.identity.size.formatted(.byteCount(style: .file))
     }
 
     var body: some View {
@@ -109,7 +187,7 @@ struct LocalVideoList: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                        ForEach(playlist.files) { file in
+                        ForEach(visibleFiles) { file in
                             card(file: file, active: file.id == currentID)
                                 .id(file.id)
                         }
@@ -122,7 +200,10 @@ struct LocalVideoList: View {
             }
             .onChange(of: playlist.current, initial: true) {
                 if let current = playlist.current, playlist.files.indices.contains(current) {
-                    proxy.scrollTo(playlist.files[current].id, anchor: .center)
+                    let target = playlist.files[current].id
+                    if visibleFiles.contains(where: { $0.id == target }) {
+                        proxy.scrollTo(target, anchor: .center)
+                    }
                 }
             }
         }
@@ -135,7 +216,7 @@ struct LocalVideoList: View {
             if let progress, progress.seconds > 1 {
                 return String(format: "看到 %02d:%02d", Int(progress.seconds) / 60, Int(progress.seconds) % 60)
             }
-            return file.identity.size.formatted(.byteCount(style: .file))
+            return fallbackStatus(for: file)
         }()
         return Button {
             guard let index = playlist.files.firstIndex(where: { $0.id == file.id }) else { return }
@@ -154,6 +235,7 @@ struct LocalVideoList: View {
                     .font(.caption)
                     .foregroundStyle(active ? Color.coral : Color.secondary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
             .padding(8)
             .foregroundStyle(active ? Color.coral : Color.primary)
@@ -162,6 +244,19 @@ struct LocalVideoList: View {
         }
         .buttonStyle(HoverStyle())
         .help(file.url.path)
+        .contextMenu {
+            Button("在 Finder 中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([file.url])
+            }
+            Button("复制文件名") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(file.url.lastPathComponent, forType: .string)
+            }
+            Button("复制完整路径") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(file.url.path, forType: .string)
+            }
+        }
         .accessibilityLabel(file.url.lastPathComponent)
         .accessibilityValue(status)
     }
