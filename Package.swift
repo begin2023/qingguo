@@ -5,7 +5,10 @@ let package = Package(
     name: "HongguoMac",
     platforms: [.macOS(.v15)],
     dependencies: [
-        .package(url: "https://github.com/beilunyang/openhongguo.git", exact: "0.4.1")
+        .package(
+            url: "https://github.com/begin2023/openhongguo.git",
+            revision: "fca3bb63d2b3737faa6abca904b5798b52c4ccac"
+        )
     ],
     targets: [
         .executableTarget(
