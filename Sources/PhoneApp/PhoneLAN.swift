@@ -4,8 +4,7 @@ import Observation
 import SwiftUI
 
 struct PhoneLANView: View {
-    @State private var client = LANPhoneClient()
-    @State private var code = ""
+    let client: LANPhoneClient
     @State private var playing: LANRemoteMedia?
 
     var body: some View {
@@ -16,10 +15,6 @@ struct PhoneLANView: View {
                     serverSection
                 }
                 switch client.state {
-                case .found:
-                    pairingSection
-                case .awaitingApproval:
-                    waitingSection
                 case .connecting:
                     connectingSection
                 case .connected:
@@ -37,6 +32,7 @@ struct PhoneLANView: View {
             }
             .padding(16)
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("来自 Mac")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -52,7 +48,6 @@ struct PhoneLANView: View {
             }
         }
         .task { client.start() }
-        .onDisappear { client.stop() }
         .fullScreenCover(item: $playing, onDismiss: { client.refresh() }) { media in
             LANRemotePlayer(client: client, media: media)
         }
@@ -78,18 +73,18 @@ struct PhoneLANView: View {
     private var statusIcon: String {
         switch client.state {
         case .connected: "wifi.circle.fill"
-        case .awaitingApproval, .connecting: "hourglass.circle.fill"
+        case .connecting: "hourglass.circle.fill"
         case .unavailable: "wifi.exclamationmark"
-        case .idle, .searching, .found: "wifi"
+        case .idle, .searching: "wifi"
         }
     }
 
     private var statusColor: Color {
         switch client.state {
         case .connected: .green
-        case .awaitingApproval, .connecting: .orange
+        case .connecting: .orange
         case .unavailable: .orange
-        case .idle, .searching, .found: .coral
+        case .idle, .searching: .coral
         }
     }
 
@@ -97,9 +92,7 @@ struct PhoneLANView: View {
         switch client.state {
         case .idle: "正在准备搜索"
         case .searching: "正在查找同一局域网内的 Mac"
-        case .found: "找到 Mac，等待配对"
         case .connecting: "正在连接 Mac"
-        case .awaitingApproval: "请在 Mac 上确认配对"
         case .connected: "已连接到 \(client.selectedServer?.name ?? "Mac")"
         case .unavailable: "暂时无法连接"
         }
@@ -109,10 +102,8 @@ struct PhoneLANView: View {
         switch client.state {
         case .connected:
             "\(client.media.count) 个共享视频 · 仅限当前局域网"
-        case .awaitingApproval:
-            "在 Mac 果果的「局域网共享」中点击「允许」"
         case .unavailable:
-            "检查电脑是否唤醒、果果是否打开并开启共享"
+            "检查电脑是否唤醒、轻果是否打开并开启共享"
         default:
             "手机和 Mac 需要连接同一个 Wi-Fi 或局域网"
         }
@@ -126,7 +117,7 @@ struct PhoneLANView: View {
             } else {
                 Image(systemName: "macbook.and.iphone").font(.largeTitle).foregroundStyle(.secondary)
                 Text("没有发现 Mac").font(.headline)
-                Text("请先在 Mac 果果的「本地播放」中打开「局域网共享」，并添加至少一个共享文件夹或视频。")
+                Text("请先在 Mac 轻果的「本地播放」中打开「局域网共享」，并添加至少一个共享文件夹或视频。")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button("重新搜索", systemImage: "arrow.clockwise") { client.retryDiscovery() }
                     .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
@@ -145,34 +136,9 @@ struct PhoneLANView: View {
                     serverRow(server)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("lanServerRow")
             }
         }
-    }
-
-    private var pairingSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("首次连接").font(.headline)
-            Text("输入 Mac 果果「局域网共享」中显示的 6 位配对码。配对成功后，这台手机会记住授权并自动连接。")
-                .font(.footnote).foregroundStyle(.secondary)
-            TextField("6 位配对码", text: $code)
-                .keyboardType(.numberPad)
-                .textContentType(.oneTimeCode)
-                .font(.system(size: 26, weight: .bold, design: .monospaced))
-                .multilineTextAlignment(.center)
-                .padding(.vertical, 12)
-                .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                .onChange(of: code) {
-                    let filtered = String(code.filter(\.isNumber).prefix(6))
-                    if filtered != code { code = filtered }
-                }
-            Button("连接这台 Mac") { client.pair(code: code) }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .frame(maxWidth: .infinity)
-                .disabled(code.count != 6)
-        }
-        .padding(16)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func serverRow(_ server: LANRemoteServer) -> some View {
@@ -202,25 +168,10 @@ struct PhoneLANView: View {
         )
     }
 
-    private var waitingSection: some View {
-        VStack(spacing: 14) {
-            ProgressView().scaleEffect(1.2)
-            Text("已把配对请求发送到 Mac").font(.headline)
-            Text("请查看 Mac 果果窗口，在「局域网共享」里确认设备名称并点击「允许」。")
-                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("取消配对") { client.cancelPairing() }
-                .buttonStyle(.bordered).buttonBorderShape(.capsule)
-        }
-        .frame(maxWidth: .infinity).padding(24)
-        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-    }
-
     private var connectingSection: some View {
         VStack(spacing: 12) {
             ProgressView()
-            Text("正在连接 Mac…").font(.subheadline).foregroundStyle(.secondary)
-            Button("取消") { client.cancelPairing() }
-                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+            Text("正在直接连接 Mac…").font(.subheadline).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity).padding(28)
     }
@@ -260,7 +211,7 @@ struct PhoneLANView: View {
                 ContentUnavailableView(
                     "Mac 上没有共享视频",
                     systemImage: "folder.badge.questionmark",
-                    description: Text("请在 Mac 果果的「局域网共享」中添加允许访问的文件夹或视频。")
+                    description: Text("请在 Mac 轻果的「局域网共享」中添加允许访问的文件夹或视频。")
                 )
                 .frame(maxWidth: .infinity, minHeight: 180)
             } else {
@@ -270,6 +221,7 @@ struct PhoneLANView: View {
                             LANMediaRow(media: media, progress: client.progress(for: media.id))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("lanMediaRow")
                     }
                 }
             }
@@ -352,6 +304,10 @@ private struct LANRemotePlayer: View {
         ZStack {
             Color.black.ignoresSafeArea()
             LANVideoSurface(player: player).ignoresSafeArea().allowsHitTesting(false)
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture { showControls() }
             if controlsVisible || conflict != nil || !ready || failed != nil {
                 controls
                     .transition(.opacity)
@@ -383,6 +339,7 @@ private struct LANRemotePlayer: View {
             }
         }
         .foregroundStyle(.white)
+        .phoneEdgeSwipeBack { dismiss() }
         .preferredColorScheme(.dark)
         .statusBarHidden(!controlsVisible && conflict == nil && ready)
         .task(id: hideToken) {
@@ -448,7 +405,7 @@ private struct LANRemotePlayer: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button { dismiss() } label: {
-                    Image(systemName: "chevron.down").font(.title3.weight(.semibold))
+                    Image(systemName: "chevron.left").font(.title3.weight(.semibold))
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("关闭")
@@ -459,7 +416,7 @@ private struct LANRemotePlayer: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 16)
             Spacer()
             Button { togglePlay() } label: {
                 Image(systemName: ended ? "arrow.counterclockwise" : (playing ? "pause.fill" : "play.fill"))

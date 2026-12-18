@@ -8,10 +8,10 @@ struct PhoneDanmaku: View {
     let seriesID: String
     let episodeID: String
     @Environment(Library.self) private var library
-    @AppStorage("danmakuEnabled") private var enabled = true
-    @AppStorage("danmakuSize") private var fontSize = 19
-    @AppStorage("danmakuArea") private var area = 25
-    @AppStorage("danmakuOpacity") private var opacity = 0.9
+    @AppStorage("danmakuEnabled", store: PhoneTestEnvironment.store) private var enabled = true
+    @AppStorage("danmakuSize", store: PhoneTestEnvironment.store) private var fontSize = 19
+    @AppStorage("danmakuArea", store: PhoneTestEnvironment.store) private var area = 25
+    @AppStorage("danmakuOpacity", store: PhoneTestEnvironment.store) private var opacity = 0.9
 
     var body: some View {
         if enabled && !episodeID.isEmpty {

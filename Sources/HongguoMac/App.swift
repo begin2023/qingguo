@@ -19,7 +19,7 @@ struct HongguoApp: App {
     @ViewState private var failed = false
 
     var body: some Scene {
-        Window("果果", id: "main") {
+        Window("轻果", id: "main") {
             Group {
                 if let library {
                     Browser().environment(library)
@@ -102,6 +102,10 @@ struct Browser: View {
                 navigation
                 VStack(spacing: 0) {
                     header
+                    if section != .local, searching, input.isEmpty, query.isEmpty,
+                       !library.searchHistory.isEmpty {
+                        recentSearches
+                    }
                     if section == .local {
                         LocalBrowser(playlist: local,
                                      openFiles: { chooseLocal(folder: false) },
@@ -156,7 +160,7 @@ struct Browser: View {
         } isTargeted: { dropTargeted = $0 }
         .onAppear { consumeOpenRequest() }
         .onAppear {
-            lanCoordinator.bind(playlist: local)
+            lanCoordinator.bind(library: library, playlist: local)
             lanShare.setBackend(lanCoordinator.backend())
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -177,7 +181,7 @@ struct Browser: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 BrandIcon().frame(width: 46, height: 46)
-                Text("果果").font(.system(size: 23, weight: .heavy))
+                Text("轻果").font(.system(size: 23, weight: .heavy))
             }.padding(.leading, 6).padding(.bottom, 21)
             ForEach(SectionID.allCases, id: \.self) { item in
                 let active = item == section && (item == .local || query.isEmpty)
@@ -240,7 +244,9 @@ struct Browser: View {
                         }
                     }
                     .onSubmit {
-                        query = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let term = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                        query = term
+                        if section != .local { library.recordSearch(term) }
                         searching = false
                         refreshID = UUID()
                     }
@@ -263,6 +269,33 @@ struct Browser: View {
         .padding(.horizontal, 30).frame(height: 78)
         .background(WindowDragSurface())
     }
+
+    private var recentSearches: some View {
+        HStack(spacing: 8) {
+            Text("最近搜索").font(.caption).foregroundStyle(.secondary)
+            ForEach(library.searchHistory, id: \.self) { term in
+                Button {
+                    input = term
+                    query = term
+                    searching = false
+                    library.recordSearch(term)
+                    refreshID = UUID()
+                } label: {
+                    Text(term)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .padding(.horizontal, 11).frame(height: 28)
+                        .background(.primary.opacity(0.06), in: Capsule())
+                }
+                .buttonStyle(HoverStyle())
+            }
+            Spacer(minLength: 0)
+            Button("清空") { library.clearSearchHistory() }
+                .font(.caption).foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 30).padding(.bottom, 12)
+    }
+
     private func resetSearch() {
         input = ""
         query = ""

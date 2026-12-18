@@ -98,6 +98,75 @@ struct PlaybackTests {
         restored.restoreHistory(snapshot)
         #expect(restored.history.count == 1)
         #expect(restored.progress(drama)?.episode == 4)
+        library.recordSearch("  总裁  ")
+        library.recordSearch("ios")
+        library.recordSearch("IOS")
+        #expect(library.searchHistory == ["IOS", "总裁"])
+        let withSearchHistory = Library(client: client, defaults: defaults)
+        #expect(withSearchHistory.searchHistory == ["IOS", "总裁"])
+        withSearchHistory.clearSearchHistory()
+        #expect(withSearchHistory.searchHistory.isEmpty)
+    }
+
+    @MainActor @Test func librarySyncMergesAndPropagatesDeletion() async throws {
+        let macName = "PlaybackTests.mac." + UUID().uuidString
+        let phoneName = "PlaybackTests.phone." + UUID().uuidString
+        let macDefaults = try #require(UserDefaults(suiteName: macName))
+        let phoneDefaults = try #require(UserDefaults(suiteName: phoneName))
+        defer {
+            macDefaults.removePersistentDomain(forName: macName)
+            phoneDefaults.removePersistentDomain(forName: phoneName)
+        }
+        let client = try OpenhongguoClient.create()
+        let mac = Library(client: client, defaults: macDefaults)
+        let phone = Library(client: client, defaults: phoneDefaults)
+        let drama = Drama(id: "synced-drama", title: "同步短剧", cover: "cover", count: 4)
+        let album = Album(id: "album-1", title: "同步系列",
+                          seasons: [.init(seriesId: drama.id, title: "第一季", index: 1)])
+
+        mac.toggle(drama)
+        mac.setFollowed(album, enabled: true)
+        mac.record(drama, episode: 2, seconds: 33, duration: 100)
+        mac.recordSearch("总裁")
+        phone.applyRemoteSync(mac.syncSnapshot)
+        #expect(phone.isSaved(drama))
+        #expect(phone.follows.first?.libraryID == album.libraryID)
+        #expect(phone.progress(drama)?.seconds == 33)
+        #expect(phone.searchHistory == ["总裁"])
+
+        try await Task.sleep(for: .milliseconds(10))
+        phone.toggle(drama)
+        phone.setFollowed(album, enabled: false)
+        _ = phone.clearHistory()
+        phone.clearSearchHistory()
+        mac.applyRemoteSync(phone.syncSnapshot)
+        #expect(!mac.isSaved(drama))
+        #expect(mac.follows.isEmpty)
+        #expect(mac.history.isEmpty)
+        #expect(mac.searchHistory.isEmpty)
+
+        try await Task.sleep(for: .milliseconds(10))
+        mac.record(drama, episode: 4, seconds: 12, duration: 80)
+        phone.applyRemoteSync(mac.syncSnapshot)
+        #expect(phone.progress(drama)?.episode == 4)
+        #expect(phone.progress(drama)?.seconds == 12)
+    }
+
+    @Test func legacyEmptySearchDoesNotEraseExistingSearch() {
+        let existing = LibrarySyncSnapshot(
+            favorites: [],
+            follows: [],
+            history: [],
+            search: LibrarySearchSync(terms: ["总裁"], updatedAt: .distantPast)
+        )
+        let empty = LibrarySyncSnapshot(
+            favorites: [],
+            follows: [],
+            history: [],
+            search: LibrarySearchSync(terms: [], updatedAt: .distantPast)
+        )
+        #expect(existing.merged(with: empty).search.terms == ["总裁"])
+        #expect(empty.merged(with: existing).search.terms == ["总裁"])
     }
 }
 

@@ -3,7 +3,7 @@
 每次完成代码、资源或构建脚本改动后，必须完成以下交付流程，不能只修改文件就结束：
 
 1. 运行测试或编译检查，确保改动可以正常构建。
-2. 执行 `bash build.sh`，构建 Release 版本并安装到 `/Applications/果果.app`。
+2. 执行 `bash build.sh`，构建 Release 版本并安装到 `/Applications/轻果.app`。
 3. 检查 `git status` 和 `git diff`，确认没有遗漏相关改动，也没有误加入构建产物或凭据。
 4. 将本次相关改动提交到 Git，提交信息应清楚说明改动内容。
 5. 将当前分支推送到 GitHub 的 `origin` 远端，并确认推送成功。

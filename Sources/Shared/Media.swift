@@ -8,7 +8,7 @@ enum PlayerError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .unavailable: "本集暂无兼容的播放地址"
-        case .missingHelper: "缺少播放组件，请重新安装果果"
+        case .missingHelper: "缺少播放组件，请重新安装轻果"
         case .invalidVideo: "视频加载失败，请重试或切换分集"
         case .diskLimit: "本集超过播放临时文件上限，请降低清晰度或在设置中提高上限"
         case .timeout: "准备播放超时，请检查网络后重试"

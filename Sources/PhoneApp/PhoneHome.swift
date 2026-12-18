@@ -5,24 +5,136 @@ struct PhoneHome: View {
     @Environment(Library.self) private var library
     @State private var text = ""
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
-        PhoneFeed(feed: search.isEmpty ? .chart(.picks) : .search(search), featured: search.isEmpty)
-            .id(search)
-            .navigationTitle(search.isEmpty ? "果果" : "搜索结果")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索短剧")
-            .onSubmit(of: .search) { search = text.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .onChange(of: text) { if text.isEmpty { search = "" } }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if let record = library.history.first {
-                        Button("继续观看", systemImage: "clock.arrow.circlepath") {
-                            library.selected = record.drama
+        VStack(spacing: 0) {
+            if !search.isEmpty {
+                HStack {
+                    Text("搜索结果").font(.headline)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 2)
+                .accessibilityIdentifier("searchResultsTitle")
+            }
+            PhoneFeed(feed: search.isEmpty ? .chart(.picks) : .search(search), featured: search.isEmpty)
+                .id(search)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            searchHeader
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: text) {
+            if text.isEmpty {
+                search = ""
+            }
+        }
+    }
+
+    private var searchHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                PhoneSearchBar(
+                    text: $text,
+                    prompt: "搜索短剧",
+                    focus: $searchFocused,
+                    onSubmit: submitSearch
+                )
+                if searchFocused || !search.isEmpty {
+                    Button("取消") { cancelSearch() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.coral)
+                        .accessibilityIdentifier("cancelSearch")
+                }
+            }
+            if searchFocused, text.isEmpty, !library.searchHistory.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Text("最近搜索")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(library.searchHistory, id: \.self) { term in
+                            Button(term) {
+                                text = term
+                                search = term
+                                searchFocused = false
+                                library.recordSearch(term)
+                            }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("recentSearchTerm")
                         }
+                        Button("清空搜索历史") {
+                            library.clearSearchHistory()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     }
                 }
             }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .background(Color(.systemBackground).ignoresSafeArea(edges: .top))
+    }
+
+    private func submitSearch() {
+        let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        search = term
+        if !term.isEmpty {
+            library.recordSearch(term)
+        }
+        searchFocused = false
+    }
+
+    private func cancelSearch() {
+        text = ""
+        search = ""
+        searchFocused = false
+    }
+}
+
+struct PhoneSearchBar: View {
+    @Binding var text: String
+    let prompt: String
+    let focus: FocusState<Bool>.Binding
+    let onSubmit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField(prompt, text: $text)
+                .focused(focus)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .onSubmit(onSubmit)
+                .accessibilityIdentifier("phoneSearchField")
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .background(Color(.secondarySystemBackground), in: Capsule())
+        .overlay {
+            Capsule().stroke(Color(.separator).opacity(0.24), lineWidth: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("phoneSearchBar")
     }
 }
 

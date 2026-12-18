@@ -1,10 +1,22 @@
+import Foundation
 import XCTest
 
 final class PhoneUITests: XCTestCase {
-    @MainActor private func launch() -> XCUIApplication {
+    @MainActor private func launch(
+        localFiles: Bool = false,
+        lanSync: Bool = false,
+        reset: Bool = true
+    ) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-GuoguoMuted", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        var arguments = [
+            "-GuoguoUITest", "-GuoguoUITestAppearance", "light", "-GuoguoMuted",
+            "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+        ]
+        if reset { arguments.append("-GuoguoUITestReset") }
+        if localFiles { arguments.append("-GuoguoUITestLocalFiles") }
+        if lanSync { arguments.append("-GuoguoUITestLAN") }
+        app.launchArguments = arguments
         app.launch()
         return app
     }
@@ -16,40 +28,201 @@ final class PhoneUITests: XCTestCase {
         add(attachment)
     }
 
-    @MainActor func testNavigation() async throws {
-        let app = launch()
-        app.tabBars.buttons["本地"].tap()
-        XCTAssertTrue(app.navigationBars["本地视频"].waitForExistence(timeout: 5))
-        capture("local")
-        app.tabBars.buttons["我的"].tap()
-        capture("library")
-        app.buttons["播放设置"].tap()
-        XCTAssertTrue(app.navigationBars["播放设置"].waitForExistence(timeout: 5))
-        capture("settings")
-        app.tabBars.buttons["榜单"].tap()
-        app.buttons["新剧榜"].tap()
-        XCTAssertTrue(app.buttons["新剧榜"].isSelected)
-        XCTAssertTrue(app.buttons["dramaCard"].firstMatch.waitForExistence(timeout: 20))
-        try await Task.sleep(for: .seconds(2))
-        capture("charts")
+    @MainActor private func edgeSwipeBack(_ app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.015, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
+        start.press(forDuration: 0.08, thenDragTo: end)
     }
 
-    @MainActor func testSearchAndScroll() throws {
-        let app = launch()
-        let field = app.searchFields.firstMatch
+    @MainActor private func waitUntil(_ predicate: NSPredicate, for element: XCUIElement,
+                                      timeout: TimeInterval, message: String) {
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, message)
+    }
+
+    @MainActor private func submitSearch(_ text: String, in app: XCUIApplication) {
+        let field = app.textFields["phoneSearchField"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
-        field.typeText("总裁\n")
-        XCTAssertTrue(app.navigationBars["搜索结果"].waitForExistence(timeout: 10))
+        field.typeText(text)
+        waitUntil(NSPredicate(format: "value == %@", text), for: field,
+                  timeout: 5, message: "搜索框没有接收输入文字")
+        field.typeText("\n")
+    }
+
+    @MainActor private func verifyBackAndEdgeSwipe(
+        _ app: XCUIApplication,
+        title: String,
+        parent: String,
+        open: @MainActor () -> Void
+    ) {
+        open()
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
+        capture(title)
+        let back = app.navigationBars[title].buttons.element(boundBy: 0)
+        XCTAssertTrue(back.exists, "\(title) 缺少返回按钮")
+        back.tap()
+        waitForRoot(parent, in: app)
+
+        open()
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
+        edgeSwipeBack(app)
+        waitForRoot(parent, in: app, message: "\(title) 不支持左边缘右滑返回")
+    }
+
+    @MainActor private func waitForRoot(_ title: String, in app: XCUIApplication,
+                                        message: String? = nil, file: StaticString = #filePath,
+                                        line: UInt = #line) {
+        let exists: Bool
+        switch title {
+        case "我的":
+            exists = app.staticTexts["myTitle"].waitForExistence(timeout: 5)
+        case "排行榜":
+            exists = app.staticTexts["chartsTitle"].waitForExistence(timeout: 5)
+        case "本地视频":
+            exists = app.staticTexts["localTitle"].waitForExistence(timeout: 5)
+        default:
+            exists = app.navigationBars[title].waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(exists, message ?? "没有回到 \(title)", file: file, line: line)
+    }
+
+    @MainActor func testEveryPushedPageHasBackAndEdgeSwipe() {
+        let app = launch()
+        XCTAssertTrue(app.tabBars.buttons["我的"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["我的"].tap()
+        XCTAssertTrue(app.staticTexts["myTitle"].waitForExistence(timeout: 5))
+        capture("my-root")
+
+        verifyBackAndEdgeSwipe(app, title: "我的收藏", parent: "我的") {
+            app.buttons["我的收藏"].tap()
+        }
+        verifyBackAndEdgeSwipe(app, title: "我的系列", parent: "我的") {
+            app.buttons["我的系列"].tap()
+        }
+        verifyBackAndEdgeSwipe(app, title: "播放设置", parent: "我的") {
+            app.buttons["播放设置"].tap()
+        }
+
+        app.tabBars.buttons["本地"].tap()
+        XCTAssertTrue(app.staticTexts["localTitle"].waitForExistence(timeout: 5))
+        let fromMac = app.buttons["localFromMac"]
+        XCTAssertTrue(fromMac.waitForExistence(timeout: 5))
+        verifyBackAndEdgeSwipe(app, title: "来自 Mac", parent: "本地视频") {
+            fromMac.tap()
+        }
+    }
+
+    @MainActor func testHomeChartsLocalEmptyStatesAndSettings() {
+        let app = launch()
+        XCTAssertTrue(app.tabBars.buttons["精选"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textFields["phoneSearchField"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.navigationBars["轻果"].exists)
+        capture("home-without-title")
+        XCTAssertLessThan(app.textFields["phoneSearchField"].frame.minY, 95,
+                          "首页搜索框顶部留白过大")
+        let searchBar = app.otherElements["phoneSearchBar"]
+        XCTAssertTrue(searchBar.waitForExistence(timeout: 5))
+        XCTAssertEqual(Double(searchBar.frame.minX), 16, accuracy: 1,
+                       "首页搜索框没有与内容左边缘对齐")
+
+        app.tabBars.buttons["榜单"].tap()
+        XCTAssertTrue(app.staticTexts["chartsTitle"].waitForExistence(timeout: 5))
+        XCTAssertLessThan(app.staticTexts["chartsTitle"].frame.minY, 100,
+                          "排行榜顶部留白过大")
+        XCTAssertEqual(Double(app.staticTexts["chartsTitle"].frame.midX),
+                       Double(app.frame.midX), accuracy: 2,
+                       "排行榜大标题没有居中")
+        for chart in ["热播榜", "新剧榜", "热搜榜", "收藏榜", "推荐榜"] {
+            XCTAssertTrue(app.buttons[chart].exists)
+        }
+        XCTAssertTrue(app.buttons["热播榜"].isSelected)
+        let swipeStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.84, dy: 0.55))
+        let swipeEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.55))
+        swipeStart.press(forDuration: 0.05, thenDragTo: swipeEnd)
+        waitUntil(NSPredicate(format: "isSelected == true"), for: app.buttons["新剧榜"],
+                  timeout: 5, message: "左滑没有切到新剧榜")
+        app.buttons["推荐榜"].tap()
+        waitUntil(NSPredicate(format: "isSelected == true"), for: app.buttons["推荐榜"],
+                  timeout: 5, message: "点击没有切到推荐榜")
+        XCTAssertTrue(app.buttons["dramaCard"].firstMatch.waitForExistence(timeout: 25))
+        capture("charts-swipe")
+
+        app.tabBars.buttons["本地"].tap()
+        XCTAssertTrue(app.staticTexts["localTitle"].waitForExistence(timeout: 5))
+        XCTAssertEqual(Double(app.staticTexts["localTitle"].frame.midX),
+                       Double(app.frame.midX), accuracy: 2,
+                       "本地视频大标题没有居中")
+        let openFolder = app.buttons["localOpenFolder"]
+        let pickVideo = app.buttons["localPickVideo"]
+        let fromMac = app.buttons["localFromMac"]
+        XCTAssertTrue(openFolder.waitForExistence(timeout: 5))
+        XCTAssertTrue(pickVideo.exists)
+        XCTAssertTrue(fromMac.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "localFromMac").count, 1,
+                       "本地空状态不应同时显示两个来自 Mac 入口")
+        XCTAssertEqual(Double(openFolder.frame.width), Double(pickVideo.frame.width), accuracy: 1)
+        XCTAssertEqual(Double(openFolder.frame.width), Double(fromMac.frame.width), accuracy: 1)
+        XCTAssertEqual(Double(openFolder.frame.height), Double(pickVideo.frame.height), accuracy: 1)
+        XCTAssertEqual(Double(openFolder.frame.height), Double(fromMac.frame.height), accuracy: 1)
+        capture("local-empty")
+
+        openFolder.tap()
+        XCTAssertTrue(app.buttons["取消"].waitForExistence(timeout: 10))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(openFolder.waitForExistence(timeout: 10))
+        pickVideo.tap()
+        XCTAssertTrue(app.buttons["取消"].waitForExistence(timeout: 10))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(pickVideo.waitForExistence(timeout: 10))
+
+        app.tabBars.buttons["我的"].tap()
+        XCTAssertTrue(app.staticTexts["myTitle"].waitForExistence(timeout: 5))
+        XCTAssertLessThan(app.staticTexts["myTitle"].frame.minY, 100,
+                          "我的页面顶部留白过大")
+        XCTAssertEqual(Double(app.staticTexts["myTitle"].frame.midX),
+                       Double(app.frame.midX), accuracy: 2,
+                       "我的大标题没有居中")
+        XCTAssertTrue(app.staticTexts["还没有观看记录"].exists)
+        capture("my-root")
+        app.buttons["播放设置"].tap()
+        XCTAssertTrue(app.navigationBars["播放设置"].waitForExistence(timeout: 5))
+        let autoplay = app.switches["自动连播"]
+        XCTAssertTrue(autoplay.waitForExistence(timeout: 5))
+        let original = autoplay.value as? String
+        autoplay.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        waitUntil(NSPredicate(format: "value != %@", original ?? "1"), for: autoplay,
+                  timeout: 5, message: "自动连播开关没有变化")
+        let changed = autoplay.value as? String
+        capture("settings")
+        app.navigationBars["播放设置"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["myTitle"].waitForExistence(timeout: 5))
+        app.buttons["播放设置"].tap()
+        XCTAssertEqual(app.switches["自动连播"].value as? String, changed)
+    }
+
+    @MainActor func testSearchAndScroll() {
+        let app = launch()
+        submitSearch("ios", in: app)
+        XCTAssertTrue(app.staticTexts["搜索结果"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["dramaCard"].firstMatch.waitForExistence(timeout: 25))
         capture("search")
         for _ in 0..<3 { app.swipeUp() }
         capture("scrolled")
         XCTAssertTrue(app.buttons["dramaCard"].firstMatch.exists)
+        let close = app.buttons["cancelSearch"]
+        XCTAssertTrue(close.exists)
+        close.tap()
+        XCTAssertTrue(app.buttons["featuredDrama"].waitForExistence(timeout: 10))
+        app.textFields["phoneSearchField"].tap()
+        let recent = app.buttons["ios"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 5), "搜索历史没有显示最近的搜索词")
+        recent.tap()
+        XCTAssertTrue(app.staticTexts["搜索结果"].waitForExistence(timeout: 10))
     }
 
     // Requires a live catalog and a playable featured series.
-    @MainActor func testFeaturedPlayback() throws {
+    @MainActor func testFeaturedPlaybackAndLibrary() {
         let app = launch()
         let hero = app.buttons["featuredDrama"]
         XCTAssertTrue(hero.waitForExistence(timeout: 35))
@@ -61,24 +234,206 @@ final class PhoneUITests: XCTestCase {
             XCTFail("精选剧集未进入播放状态")
             return
         }
+        XCTAssertTrue(app.buttons["关闭播放"].exists)
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertFalse(app.buttons["关闭播放"].exists, "播放控制栏应自动隐藏")
+        capture("controls-hidden")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["关闭播放"].waitForExistence(timeout: 5), "点击画面后无法唤回关闭按钮")
+
         pause.tap()
         XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
-        if app.buttons["收藏"].exists {
-            app.buttons["收藏"].tap()
-            XCTAssertTrue(app.buttons["取消收藏"].waitForExistence(timeout: 5))
-            app.buttons["取消收藏"].tap()
-        }
+        app.buttons["收藏"].tap()
+        XCTAssertTrue(app.buttons["取消收藏"].waitForExistence(timeout: 5))
         capture("paused")
+
+        app.buttons["弹幕设置"].tap()
+        XCTAssertTrue(app.buttons["更多弹幕设置…"].waitForExistence(timeout: 5))
+        app.buttons["更多弹幕设置…"].tap()
+        XCTAssertTrue(app.navigationBars["弹幕设置"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["显示区域"].exists)
+        XCTAssertTrue(app.staticTexts["不透明度"].exists)
+        capture("danmaku-settings")
+        app.buttons["完成"].tap()
+
         app.buttons["选集"].tap()
-        XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["选集 · 共 84 集"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["完成"].exists)
         capture("episodes")
         app.buttons["完成"].tap()
+
+        app.buttons["更多播放选项"].tap()
+        XCTAssertTrue(app.buttons["系列"].waitForExistence(timeout: 5))
+        app.buttons["系列"].tap()
+        XCTAssertTrue(app.navigationBars["系列"].waitForExistence(timeout: 10))
+        let follow = app.buttons["追系列"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 20))
+        follow.tap()
+        XCTAssertTrue(app.buttons["取消追更"].waitForExistence(timeout: 5))
+        capture("series-sheet")
+        app.buttons["完成"].tap()
+
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         XCTAssertTrue(app.buttons["关闭播放"].waitForExistence(timeout: 5))
         capture("landscape")
         XCUIDevice.shared.orientation = .portrait
+        let resume = app.buttons["播放"]
+        if resume.waitForExistence(timeout: 2) { resume.tap() }
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertFalse(app.buttons["关闭播放"].exists, "播放控制栏应再次自动隐藏")
+        edgeSwipeBack(app)
+        XCTAssertTrue(hero.waitForExistence(timeout: 5), "在线播放器不支持左边缘右滑退出")
+        XCTAssertFalse(app.buttons["继续观看"].exists, "首页不应再显示历史快捷按钮")
+        capture("home-after-history")
+
+        app.tabBars.buttons["我的"].tap()
+        XCTAssertTrue(app.staticTexts["myTitle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["historyRow"].waitForExistence(timeout: 5))
+
+        app.buttons["我的收藏"].tap()
+        XCTAssertTrue(app.navigationBars["我的收藏"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["dramaCard"].firstMatch.waitForExistence(timeout: 10))
+        capture("favorites-filled")
+        app.buttons["dramaCard"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["关闭播放"].waitForExistence(timeout: 10))
         app.buttons["关闭播放"].tap()
-        XCTAssertTrue(hero.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["我的收藏"].waitForExistence(timeout: 5))
+        app.navigationBars["我的收藏"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["myTitle"].waitForExistence(timeout: 5))
+
+        app.buttons["我的系列"].tap()
+        XCTAssertTrue(app.navigationBars["我的系列"].waitForExistence(timeout: 5))
+        let album = app.buttons["followedAlbum"].firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 10))
+        album.tap()
+        XCTAssertTrue(app.navigationBars["系列"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["seasonRow"].firstMatch.waitForExistence(timeout: 20))
+        capture("series-detail")
+        app.navigationBars["系列"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["我的系列"].waitForExistence(timeout: 5))
+        album.tap()
+        XCTAssertTrue(app.navigationBars["系列"].waitForExistence(timeout: 10))
+        edgeSwipeBack(app)
+        XCTAssertTrue(app.navigationBars["我的系列"].waitForExistence(timeout: 5))
+        album.tap()
+        XCTAssertTrue(app.buttons["seasonRow"].firstMatch.waitForExistence(timeout: 20))
+        app.buttons["seasonRow"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["关闭播放"].waitForExistence(timeout: 10))
+        app.buttons["关闭播放"].tap()
+        XCTAssertTrue(app.navigationBars["系列"].waitForExistence(timeout: 10))
+        app.navigationBars["系列"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["我的系列"].waitForExistence(timeout: 5))
+        app.navigationBars["我的系列"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["myTitle"].waitForExistence(timeout: 5))
+
+        app.buttons["清空"].tap()
+        XCTAssertTrue(app.buttons["清空历史"].waitForExistence(timeout: 5))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["historyRow"].waitForExistence(timeout: 5))
+        app.buttons["清空"].tap()
+        app.buttons["清空历史"].tap()
+        XCTAssertTrue(app.staticTexts["还没有观看记录"].waitForExistence(timeout: 5))
+        capture("history-empty")
+        app.buttons["撤销清空"].tap()
+        XCTAssertTrue(app.buttons["historyRow"].waitForExistence(timeout: 5))
+        capture("history-restored")
+    }
+
+    @MainActor func testLocalPlaylistAndPlayer() throws {
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        XCTAssertTrue(app.staticTexts["localTitle"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.otherElements["phoneSearchBar"].exists)
+        let rows = app.buttons.matching(identifier: "localVideoRow")
+        XCTAssertEqual(rows.count, 2)
+        capture("local-filled")
+        rows.firstMatch.tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForExistence(timeout: 10))
+        let playlist = app.buttons["localPlaylist"]
+        XCTAssertTrue(playlist.waitForExistence(timeout: 10))
+        capture("local-player")
+
+        playlist.tap()
+        XCTAssertTrue(app.navigationBars["播放列表"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "localQueueRow").count, 2)
+        capture("local-playlist")
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["完成"].waitForNonExistence(timeout: 5))
+
+        playlist.tap()
+        XCTAssertTrue(app.navigationBars["播放列表"].waitForExistence(timeout: 5))
+        app.buttons.matching(identifier: "localQueueRow").element(boundBy: 1).tap()
+        waitUntil(NSPredicate(format: "label CONTAINS %@", "2 / 2"), for: playlist,
+                  timeout: 5, message: "切换播放列表项目后没有更新序号")
+        app.buttons["上一个"].tap()
+        waitUntil(NSPredicate(format: "label CONTAINS %@", "1 / 2"), for: playlist,
+                  timeout: 5, message: "上一个按钮没有切回第一项")
+        capture("local-player-second")
+        app.buttons["关闭本地播放"].tap()
+        XCTAssertTrue(app.staticTexts["localTitle"].waitForExistence(timeout: 5))
+        rows.firstMatch.tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForExistence(timeout: 10))
+        edgeSwipeBack(app)
+        XCTAssertTrue(app.staticTexts["localTitle"].waitForExistence(timeout: 5),
+                      "本地播放器不支持左边缘右滑退出")
+    }
+
+    @MainActor func testLANRemotePlaybackWhenConfigured() throws {
+        guard ProcessInfo.processInfo.environment["GUOGUO_LAN_DIRECT_CONNECT"] == "1" else {
+            throw XCTSkip("需要先启动 Mac 局域网共享，并设置 GUOGUO_LAN_DIRECT_CONNECT=1")
+        }
+        let app = launch(lanSync: true)
+        app.tabBars.buttons["本地"].tap()
+        XCTAssertTrue(app.staticTexts["localTitle"].waitForExistence(timeout: 5))
+        app.buttons["localFromMac"].tap()
+        XCTAssertTrue(app.navigationBars["来自 Mac"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["lanPairingCode"].exists, "界面不应再要求配对码")
+        XCTAssertFalse(app.buttons["lanConnect"].exists, "界面不应再要求手动确认配对")
+        let server = app.buttons["lanServerRow"].firstMatch
+        if server.waitForExistence(timeout: 3) { server.tap() }
+        let media = app.buttons["lanMediaRow"].firstMatch
+        XCTAssertTrue(media.waitForExistence(timeout: 30), "没有自动发现并直接连接 Mac")
+        capture("lan-media-list")
+        media.tap()
+        XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 60))
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertFalse(app.buttons["关闭"].exists, "远程播放控制栏应自动隐藏")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout: 5), "点击画面后无法唤回远程播放控制栏")
+        app.buttons["暂停"].tap()
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+        capture("lan-remote-player")
+        edgeSwipeBack(app)
+        XCTAssertTrue(app.navigationBars["来自 Mac"].waitForExistence(timeout: 10),
+                      "远程播放器不支持左边缘右滑退出")
+        XCTAssertTrue(app.buttons["lanMediaRow"].firstMatch.waitForExistence(timeout: 10))
+        capture("lan-after-playback")
+
+        let e04 = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "S01E04")).firstMatch
+        XCTAssertTrue(e04.waitForExistence(timeout: 10))
+        e04.tap()
+        XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 45),
+                      "hev1 标记的 S01E04 没有进入播放状态")
+        capture("lan-e04-player")
+        app.buttons["暂停"].tap()
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+        edgeSwipeBack(app)
+        XCTAssertTrue(app.navigationBars["来自 Mac"].waitForExistence(timeout: 10))
+
+        app.navigationBars["来自 Mac"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["localTitle"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["我的"].tap()
+        XCTAssertTrue(app.staticTexts["myTitle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["historyRow"].firstMatch.waitForExistence(timeout: 10),
+                      "Mac 的观看历史没有同步到手机")
+        capture("lan-synced-library")
+        app.buttons["我的系列"].tap()
+        XCTAssertTrue(app.navigationBars["我的系列"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["followedAlbum"].firstMatch.waitForExistence(timeout: 10),
+                      "Mac 的追更数据没有同步到手机")
     }
 }

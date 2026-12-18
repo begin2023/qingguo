@@ -225,7 +225,13 @@ final class LocalPlaylist {
         return progress.seconds
     }
 
-    func record(_ url: URL, seconds: Double, duration: Double, completed: Bool = false) {
+    func record(
+        _ url: URL,
+        seconds: Double,
+        duration: Double,
+        completed: Bool = false,
+        updatedAt: Date = .now
+    ) {
         guard let identity = LocalFileIdentity.read(url) else { return }
         let key = url.standardizedFileURL.path
         let previous = validatedProgress(for: url)
@@ -238,7 +244,7 @@ final class LocalPlaylist {
         }
         let updated = LocalVideoProgress(
             path: key, size: identity.size, modifiedAt: identity.modifiedAt,
-            seconds: position, duration: total, completed: isCompleted, updatedAt: .now
+            seconds: position, duration: total, completed: isCompleted, updatedAt: updatedAt
         )
         state.progress[key] = updated
         if state.progress.count > 500 {

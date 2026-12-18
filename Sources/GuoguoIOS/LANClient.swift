@@ -13,7 +13,17 @@ struct LANRemoteServer: Identifiable, Hashable, Sendable {
     var baseURL: URL? {
         var components = URLComponents()
         components.scheme = "http"
-        components.host = host.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        var normalized = host.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if normalized.hasPrefix("[") && normalized.hasSuffix("]") {
+            normalized.removeFirst()
+            normalized.removeLast()
+        }
+        if normalized.contains(":") {
+            let escaped = normalized.replacingOccurrences(of: "%", with: "%25")
+            components.percentEncodedHost = "[\(escaped)]"
+        } else {
+            components.host = normalized
+        }
         components.port = port
         return components.url
     }
@@ -48,8 +58,8 @@ enum LANClientError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidServer: "无法识别这台 Mac 的局域网地址。"
-        case .offline: "连接不到这台 Mac。请确认电脑已唤醒、果果已打开并开启局域网共享，手机和电脑在同一个网络。"
-        case .unauthorized: "这台手机已失去访问权限，请在 Mac 果果中重新授权。"
+        case .offline: "连接不到这台 Mac。请确认电脑已唤醒、轻果已打开并开启局域网共享，手机和电脑在同一个网络。"
+        case .unauthorized: "这台手机已失去访问权限，请在 Mac 轻果中重新授权。"
         case .invalidResponse: "Mac 返回了无法识别的数据。"
         case let .server(message): message
         case let .conflict(current): "另一台设备已更新观看进度（\(Int(current.seconds)) 秒）。"
@@ -60,9 +70,7 @@ enum LANClientError: LocalizedError, Equatable {
 enum LANConnectionState: Equatable {
     case idle
     case searching
-    case found
     case connecting
-    case awaitingApproval
     case connected
     case unavailable(String)
 }
@@ -73,7 +81,10 @@ private struct LANStoredCredential: Codable, Sendable {
 }
 
 private struct LANCredentialStore {
-    private let service = "local.guomu.GuoguoPhone.lan"
+    private let service: String = {
+        let base = "local.guomu.GuoguoPhone.lan"
+        return ProcessInfo.processInfo.arguments.contains("-GuoguoUITest") ? base + ".uitests" : base
+    }()
 
     func load(account: String) -> LANStoredCredential? {
         let query: [String: Any] = [
@@ -145,6 +156,7 @@ private struct LANInfoResponse: Decodable {
     let name: String
     let protocolVersion: Int
     let requiresPairing: Bool
+    let directConnect: Bool?
 }
 
 private struct LANPairResponse: Decodable {
@@ -156,16 +168,6 @@ private struct LANPairedDevice: Decodable {
     let id: String
     let name: String
     let pairedAt: Date
-}
-
-private struct LANPendingResponse: Decodable {
-    let state: String
-    let requestID: String
-    let pollToken: String
-}
-
-private struct LANPendingStatus: Decodable {
-    let state: String
 }
 
 private struct LANMediaListResponse: Decodable {
@@ -185,6 +187,11 @@ private struct LANConflictResponse: Decodable {
     let current: LANRemoteProgress?
 }
 
+private struct LANLibrarySyncResponse: Decodable {
+    let revision: Int
+    let snapshot: LibrarySyncSnapshot
+}
+
 @MainActor
 @Observable
 final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
@@ -201,12 +208,10 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
     private var browser: NetServiceBrowser?
     private var services: [String: NetService] = [:]
     private var resolved: [String: LANRemoteServer] = [:]
-    private var pairingTask: Task<Void, Never>?
     private var connectionTask: Task<Void, Never>?
     private var activeToken: String?
     private var activeDeviceID: String?
     private var activeServer: LANRemoteServer?
-    private var pendingRequest: LANPendingResponse?
 
     override init() {
         let configuration = URLSessionConfiguration.ephemeral
@@ -225,7 +230,7 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
     func start() {
         guard !isDiscovering else { return }
         isDiscovering = true
-        if state == .idle || state == .found { state = .searching }
+        if state == .idle { state = .searching }
         let browser = NetServiceBrowser()
         browser.delegate = self
         browser.schedule(in: .main, forMode: .common)
@@ -237,14 +242,12 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
     func stop() {
         browser?.stop()
         browser = nil
-        pairingTask?.cancel()
-        pairingTask = nil
         connectionTask?.cancel()
         connectionTask = nil
         services.removeAll()
         resolved.removeAll()
         isDiscovering = false
-        if state == .searching || state == .found || state == .connecting || state == .awaitingApproval {
+        if state == .searching || state == .connecting {
             state = .idle
         }
     }
@@ -263,71 +266,16 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
     func select(_ server: LANRemoteServer) {
         selectedServerID = server.id
         message = nil
-        if let credential = credentials.load(account: server.id) {
-            activeToken = credential.token
-            activeDeviceID = credential.deviceID
-            connect(to: server)
-        } else {
-            activeToken = nil
-            activeDeviceID = nil
-            media = []
-            progress = [:]
-            state = .found
-        }
-    }
-
-    func pair(code: String) {
-        guard let server = selectedServer, code.count == 6, code.allSatisfy(\.isNumber) else {
-            message = "请输入 Mac 上显示的 6 位配对码。"
-            return
-        }
-        pairingTask?.cancel()
-        connectionTask?.cancel()
-        state = .connecting
-        message = nil
-        pairingTask = Task { [weak self, server] in
-            guard let self else { return }
-            do {
-                let body = try LANJSON.encoder().encode(["code": code, "deviceName": UIDevice.current.name])
-                let response = try await self.request(server, path: "/v1/pair", method: "POST", body: body)
-                switch response.status {
-                case 200:
-                    let paired = try LANJSON.decoder().decode(LANPairResponse.self, from: response.data)
-                    self.acceptPairing(paired, server: server)
-                case 202:
-                    let pending = try LANJSON.decoder().decode(LANPendingResponse.self, from: response.data)
-                    self.pendingRequest = pending
-                    self.state = .awaitingApproval
-                    await self.pollPairing(pending, server: server)
-                default:
-                    throw LANClientError.server(self.serverMessage(response.data, fallback: "配对失败，请检查配对码。"))
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.fail(error)
-            }
-        }
-    }
-
-    func cancelPairing() {
-        pairingTask?.cancel()
-        pairingTask = nil
-        pendingRequest = nil
-        if selectedServer != nil { state = .found }
-        message = nil
+        activeToken = nil
+        activeDeviceID = nil
+        media = []
+        progress = [:]
+        connect(to: server)
     }
 
     func connectToSelected() {
         guard let server = selectedServer else { return }
-        if let credential = credentials.load(account: server.id) {
-            activeToken = credential.token
-            activeDeviceID = credential.deviceID
-            connect(to: server)
-        } else {
-            state = .found
-        }
+        connect(to: server)
     }
 
     func refresh() {
@@ -387,9 +335,7 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
                 }
             }
             if response.status == 401 {
-                credentials.delete(account: server.id)
-                activeToken = nil
-                state = .found
+                clearCredential(for: server)
                 message = LANClientError.unauthorized.localizedDescription
                 return .failure(.unauthorized)
             }
@@ -409,9 +355,7 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
             let response = try await request(server, path: "/v1/progress", method: "POST", body: body, token: token)
             guard response.status == 200 else {
                 if response.status == 401 {
-                    credentials.delete(account: server.id)
-                    activeToken = nil
-                    state = .found
+                    clearCredential(for: server)
                 }
                 return .failure(.server(serverMessage(response.data, fallback: "保存观看进度失败。")))
             }
@@ -427,6 +371,32 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
         progress[record.mediaID] = record
     }
 
+    func exchangeLibrary(
+        _ snapshot: LibrarySyncSnapshot
+    ) async -> Result<LibrarySyncSnapshot, LANClientError> {
+        guard let server = selectedServer, let token = activeToken else {
+            return .failure(.offline)
+        }
+        do {
+            let body = try LANJSON.encoder().encode(snapshot)
+            let response = try await request(server, path: "/v1/sync", method: "POST",
+                                             body: body, token: token)
+            if response.status == 200 {
+                let saved = try LANJSON.decoder().decode(LANLibrarySyncResponse.self, from: response.data)
+                return .success(saved.snapshot)
+            }
+            if response.status == 401 {
+                clearCredential(for: server)
+                return .failure(.unauthorized)
+            }
+            return .failure(.server(serverMessage(response.data, fallback: "同步个人数据失败。")))
+        } catch is CancellationError {
+            return .failure(.offline)
+        } catch {
+            return .failure(.offline)
+        }
+    }
+
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
         let key = key(for: service)
         services[key] = service
@@ -439,7 +409,7 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
         services.removeValue(forKey: key)
         resolved.removeValue(forKey: key)
         if key == selectedServerID, state == .connected {
-            state = .unavailable("这台 Mac 当前不在线，请确认电脑已唤醒并保持果果运行。")
+            state = .unavailable("这台 Mac 当前不在线，请确认电脑已唤醒并保持轻果运行。")
         }
         publishServers()
     }
@@ -492,10 +462,8 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
         } else if selectedServerID == nil, updated.count == 1, state != .connecting {
             select(updated[0])
         }
-        if updated.isEmpty, state != .connecting && state != .awaitingApproval {
+        if updated.isEmpty, state != .connecting {
             state = .searching
-        } else if !updated.isEmpty, state == .searching {
-            state = .found
         }
     }
 
@@ -508,12 +476,20 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
         state = .connecting
         message = nil
         connectionTask = Task { [weak self, server] in
-            guard let self, let credential = self.credentials.load(account: server.id) else {
-                self?.state = .found
-                return
-            }
+            guard let self else { return }
             do {
-                try await self.loadLibrary(server: server, token: credential.token)
+                if let credential = self.credentials.load(account: server.id) {
+                    do {
+                        try await self.loadLibrary(server: server, token: credential.token)
+                        return
+                    } catch LANClientError.unauthorized {
+                        self.credentials.delete(account: server.id)
+                    }
+                }
+                let paired = try await self.directConnect(server: server)
+                let credential = LANStoredCredential(token: paired.token, deviceID: paired.device.id)
+                self.credentials.save(credential, account: server.id)
+                try await self.loadLibrary(server: server, token: paired.token)
             } catch is CancellationError {
                 return
             } catch {
@@ -528,16 +504,13 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
         guard info.status == 200 else {
             throw LANClientError.server(serverMessage(info.data, fallback: "Mac 服务不可用。"))
         }
+        let details = try LANJSON.decoder().decode(LANInfoResponse.self, from: info.data)
+        guard details.directConnect == true else {
+            throw LANClientError.server("这台 Mac 的轻果版本过旧，请先更新电脑端。")
+        }
         let list = try await request(server, path: "/v1/media", method: "GET", token: token)
         if list.status == 401 {
-            credentials.delete(account: server.id)
-            activeToken = nil
-            activeDeviceID = nil
-            media = []
-            progress = [:]
-            state = .found
-            message = LANClientError.unauthorized.localizedDescription
-            return
+            throw LANClientError.unauthorized
         }
         guard list.status == 200 else {
             throw LANClientError.server(serverMessage(list.data, fallback: "读取 Mac 视频列表失败。"))
@@ -560,54 +533,34 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
         state = .connected
     }
 
-    private func acceptPairing(_ paired: LANPairResponse, server: LANRemoteServer) {
-        let credential = LANStoredCredential(token: paired.token, deviceID: paired.device.id)
-        credentials.save(credential, account: server.id)
-        activeToken = paired.token
-        activeDeviceID = paired.device.id
-        pendingRequest = nil
-        connect(to: server)
+    private func directConnect(server: LANRemoteServer) async throws -> LANPairResponse {
+        let deviceID = UIDevice.current.identifierForVendor?.uuidString
+        let body = try LANJSON.encoder().encode([
+            "deviceName": UIDevice.current.name,
+            "deviceID": deviceID ?? ""
+        ])
+        let response = try await request(server, path: "/v1/connect", method: "POST", body: body)
+        guard response.status == 200 else {
+            throw LANClientError.server(serverMessage(response.data, fallback: "连接这台 Mac 失败。"))
+        }
+        return try LANJSON.decoder().decode(LANPairResponse.self, from: response.data)
     }
 
-    private func pollPairing(_ pending: LANPendingResponse, server: LANRemoteServer) async {
-        for _ in 0..<120 {
-            if Task.isCancelled { return }
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            guard !Task.isCancelled else { return }
-            do {
-                let body = try LANJSON.encoder().encode(["requestID": pending.requestID, "pollToken": pending.pollToken])
-                let response = try await request(server, path: "/v1/pair/status", method: "POST", body: body)
-                if response.status == 202 { continue }
-                if response.status == 200 {
-                    let paired = try LANJSON.decoder().decode(LANPairResponse.self, from: response.data)
-                    acceptPairing(paired, server: server)
-                    return
-                }
-                if response.status == 403 {
-                    state = .found
-                    message = "Mac 已拒绝或此配对请求已失效，请重新生成配对码。"
-                    return
-                }
-                throw LANClientError.server(serverMessage(response.data, fallback: "等待 Mac 确认时出错。"))
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                fail(error)
-                return
-            }
-        }
-        if !Task.isCancelled {
-            state = .found
-            message = "等待 Mac 确认超时，请重试。"
-        }
+    private func clearCredential(for server: LANRemoteServer) {
+        credentials.delete(account: server.id)
+        activeToken = nil
+        activeDeviceID = nil
+        media = []
+        progress = [:]
+        state = .unavailable(LANClientError.unauthorized.localizedDescription)
+        message = LANClientError.unauthorized.localizedDescription
     }
 
     private func fail(_ error: Error) {
         if let clientError = error as? LANClientError {
             switch clientError {
             case .unauthorized:
-                state = .found
+                state = .unavailable(clientError.localizedDescription)
             default:
                 state = .unavailable(clientError.localizedDescription)
             }

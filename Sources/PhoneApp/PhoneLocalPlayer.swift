@@ -10,8 +10,8 @@ struct PhoneLocalPlayer: View {
     @State private var failed = false
     @State private var ready = false
     @State private var showingQueue = false
-    @AppStorage("autoplay") private var autoplay = true
-    @AppStorage("playbackRate") private var rate = PlaybackRate.normal.rawValue
+    @AppStorage("autoplay", store: PhoneTestEnvironment.store) private var autoplay = true
+    @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = PlaybackRate.normal.rawValue
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
@@ -31,7 +31,7 @@ struct PhoneLocalPlayer: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Button("关闭", systemImage: "chevron.down") { dismiss() }.labelStyle(.iconOnly)
+                Button("关闭本地播放", systemImage: "chevron.left") { dismiss() }.labelStyle(.iconOnly)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
                 Text(video.url.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
@@ -70,20 +70,29 @@ struct PhoneLocalPlayer: View {
             if videos.count > 1 {
                 HStack {
                     Button("上一个", systemImage: "backward.end.fill") { jump(to: index - 1) }
-                        .labelStyle(.iconOnly).disabled(index == 0)
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .disabled(index == 0)
                     Spacer()
                     Button { showingQueue = true } label: {
                         Label("播放列表  \(index + 1) / \(videos.count)", systemImage: "list.bullet")
                             .font(.subheadline.monospacedDigit())
                     }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("localPlaylist")
                     Spacer()
                     Button("下一个", systemImage: "forward.end.fill") { jump(to: index + 1) }
-                        .labelStyle(.iconOnly).disabled(index == videos.count - 1)
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .disabled(index == videos.count - 1)
                 }
                 .padding(.horizontal, 32).frame(height: 52)
             }
         }
         .background(.black)
+        .phoneEdgeSwipeBack { dismiss() }
         .preferredColorScheme(.dark)
         .tint(.white)
         .sheet(isPresented: $showingQueue) {
@@ -101,6 +110,7 @@ struct PhoneLocalPlayer: View {
                             }
                         }
                         .buttonStyle(.plain).id(offset)
+                        .accessibilityIdentifier("localQueueRow")
                     }
                     .onAppear { proxy.scrollTo(index, anchor: .center) }
                 }
@@ -108,6 +118,7 @@ struct PhoneLocalPlayer: View {
                 .toolbar { Button("完成") { showingQueue = false } }
             }
             .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .onAppear { load() }
         .onDisappear {

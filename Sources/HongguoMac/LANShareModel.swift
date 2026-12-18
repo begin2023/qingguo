@@ -277,6 +277,7 @@ final class LANShareModel {
                 self.apply(snapshot)
                 self.phase = .running
                 self.busy = false
+                self.startMonitoring(operation: operation)
             } catch {
                 guard self.operationID == operation else { return }
                 self.phase = .failed(error.localizedDescription)

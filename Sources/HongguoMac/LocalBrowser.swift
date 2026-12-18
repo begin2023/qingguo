@@ -160,6 +160,7 @@ struct LocalBrowser: View {
                 Label("打开文件夹", systemImage: "folder").padding(.horizontal, 16).frame(height: 36)
                     .background(.primary.opacity(0.07), in: Capsule())
             }.help("包含子文件夹（⇧⌘O）")
+            LANShareButton(model: lanShare)
         }.font(.headline).fixedSize()
     }
 }

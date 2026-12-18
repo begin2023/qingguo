@@ -283,12 +283,30 @@ actor LocalThumbnailStore {
     }
 
     private nonisolated static func generateFrame(from url: URL) async throws -> CGImage {
+        do {
+            return try await generateAVFrame(from: url)
+        } catch {
+            if error is CancellationError { throw error }
+            let output = FileManager.default.temporaryDirectory
+                .appending(path: "guoguo-thumbnail-\(UUID().uuidString).jpg")
+            defer { try? FileManager.default.removeItem(at: output) }
+            try await LocalRemux.thumbnail(from: url, to: output)
+            let data = try Data(contentsOf: output)
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                throw error
+            }
+            return image
+        }
+    }
+
+    private nonisolated static func generateAVFrame(from url: URL) async throws -> CGImage {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration).seconds
         let position = duration.isFinite && duration > 0 ? min(duration * 0.1, 5) : 0
         let generator = ImageGenerator(asset: asset)
         generator.value.appliesPreferredTrackTransform = true
-        generator.value.maximumSize = CGSize(width: 360, height: 480)
+        generator.value.maximumSize = CGSize(width: 720, height: 960)
         generator.value.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
         generator.value.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
         let (image, _) = try await withTaskCancellationHandler {

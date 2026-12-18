@@ -17,6 +17,7 @@ struct PhoneLibrary: View {
                         List(library.follows, id: \.libraryID) { album in
                             if let season = album.seasons.first {
                                 NavigationLink(album.title) { PhoneSeasons(seriesID: season.seriesId) }
+                                    .accessibilityIdentifier("followedAlbum")
                             }
                         }
                         .navigationTitle("我的系列")
@@ -47,7 +48,9 @@ struct PhoneLibrary: View {
                                 Spacer()
                                 Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(Color.coral)
                             }.contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("historyRow")
                     }
                     if library.history.isEmpty {
                         ContentUnavailableView("还没有观看记录", systemImage: "clock.arrow.circlepath")
@@ -64,7 +67,18 @@ struct PhoneLibrary: View {
                     }
                 }
             }
-            .navigationTitle("我的")
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Text("我的")
+                    .font(.title.bold())
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("myTitle")
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+                    .background(Color(.systemGroupedBackground).ignoresSafeArea(edges: .top))
+            }
+            .toolbar(.hidden, for: .navigationBar)
             .confirmationDialog("确定清空全部观看记录？", isPresented: $clear, titleVisibility: .visible) {
                 Button("清空历史", role: .destructive) { undo = library.clearHistory() }
             }
@@ -72,7 +86,7 @@ struct PhoneLibrary: View {
     }
 
     private func grid(_ dramas: [Drama], title: String, icon: String) -> some View {
-        ScrollView { PhoneGrid(dramas: dramas).padding() }
+        ScrollView { PhoneGrid(dramas: dramas).padding(.horizontal, 20).padding(.vertical, 12) }
             .overlay { if dramas.isEmpty { ContentUnavailableView("还没有收藏的剧集", systemImage: icon) } }
             .navigationTitle(title)
     }
@@ -84,6 +98,8 @@ struct PhoneSeasons: View {
     @Environment(\.dismiss) private var dismiss
     @State private var album: Album?
     @State private var failed = false
+    @State private var loading = true
+    @State private var attempt = 0
 
     var body: some View {
         Group {
@@ -105,34 +121,44 @@ struct PhoneSeasons: View {
                                 Spacer()
                                 Text("\(season.episodeCount) 集").foregroundStyle(.secondary)
                             }
-                        }.disabled(season.seriesId.isEmpty || season.episodeCount <= 0)
+                        }
+                        .disabled(season.seriesId.isEmpty || season.episodeCount <= 0)
+                        .accessibilityIdentifier("seasonRow")
                     }
                 }
-            } else if failed {
-                ContentUnavailableView("暂时无法获取系列", systemImage: "rectangle.stack")
+            } else if failed, !loading {
+                ContentUnavailableView {
+                    Label("暂时无法获取系列", systemImage: "rectangle.stack")
+                } actions: {
+                    Button("重试") { attempt += 1 }
+                        .buttonStyle(.borderedProminent)
+                }
             } else { ProgressView() }
         }
         .navigationTitle("系列")
-        .task(id: seriesID) {
+        .task(id: "\(seriesID)-\(attempt)") {
+            loading = true
+            failed = false
             let result = try? await library.client.seasons(seriesID)
             guard !Task.isCancelled else { return }
             album = result ?? library.follows.first { $0.seasons.contains { $0.seriesId == seriesID } }
             failed = album?.seasons.isEmpty ?? true
+            loading = false
         }
     }
 }
 
 private struct PhoneSettings: View {
-    @AppStorage("quality") private var quality = Limits.quality
-    @AppStorage("playbackRate") private var rate = PlaybackRate.normal.rawValue
-    @AppStorage("diskMB") private var disk = Limits.disk
-    @AppStorage("autoplay") private var autoplay = true
-    @AppStorage("preload") private var preload = true
-    @AppStorage("appearance") private var appearance = Appearance.system
-    @AppStorage("danmakuEnabled") private var enabled = true
-    @AppStorage("danmakuSize") private var size = 19
-    @AppStorage("danmakuArea") private var area = 25
-    @AppStorage("danmakuOpacity") private var opacity = 0.9
+    @AppStorage("quality", store: PhoneTestEnvironment.store) private var quality = Limits.quality
+    @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = PlaybackRate.normal.rawValue
+    @AppStorage("diskMB", store: PhoneTestEnvironment.store) private var disk = Limits.disk
+    @AppStorage("autoplay", store: PhoneTestEnvironment.store) private var autoplay = true
+    @AppStorage("preload", store: PhoneTestEnvironment.store) private var preload = true
+    @AppStorage("appearance", store: PhoneTestEnvironment.store) private var appearance = Appearance.system
+    @AppStorage("danmakuEnabled", store: PhoneTestEnvironment.store) private var enabled = true
+    @AppStorage("danmakuSize", store: PhoneTestEnvironment.store) private var size = 19
+    @AppStorage("danmakuArea", store: PhoneTestEnvironment.store) private var area = 25
+    @AppStorage("danmakuOpacity", store: PhoneTestEnvironment.store) private var opacity = 0.9
 
     var body: some View {
         Form {

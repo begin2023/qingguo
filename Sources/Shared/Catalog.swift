@@ -6,7 +6,7 @@ extension Album {
     var libraryID: String { id.isEmpty ? seasons.first?.seriesId ?? title : id }
 }
 
-struct Drama: Identifiable, Codable, Equatable {
+struct Drama: Identifiable, Codable, Equatable, Sendable {
     let id: String
     let title: String
     var cover: String
@@ -15,7 +15,7 @@ struct Drama: Identifiable, Codable, Equatable {
     var synopsis = ""
 }
 
-struct ProgressRecord: Codable, Equatable {
+struct ProgressRecord: Codable, Equatable, Sendable {
     let drama: Drama
     var episode: Int
     var seconds: Double
@@ -81,8 +81,12 @@ final class Library {
     var favorites: [Drama] = []
     var history: [ProgressRecord] = []
     private(set) var follows: [Album] = []
+    private(set) var searchHistory: [String] = []
+    var syncDidChange: (() -> Void)?
 
     private let defaults: UserDefaults
+    private var syncState = LibrarySyncSnapshot.empty
+    private let syncStateKey = "librarySyncState"
 
     init(client: OpenhongguoClient, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -108,6 +112,15 @@ final class Library {
                 Diagnostics.record("history.decode.failed", error: error)
             }
         }
+        searchHistory = defaults.stringArray(forKey: "searchHistory") ?? []
+        if let data = defaults.data(forKey: syncStateKey),
+           let saved = try? JSONDecoder().decode(LibrarySyncSnapshot.self, from: data) {
+            syncState = saved
+            reconcileLegacyState()
+        } else {
+            rebuildSyncState()
+            persistSyncState()
+        }
     }
 
     private func backup(_ data: Data, forKey key: String) {
@@ -128,14 +141,31 @@ final class Library {
         do {
             defaults.set(try JSONEncoder().encode(updated), forKey: "followedAlbums")
             follows = updated
+            upsertSyncEntry(
+                keyPath: \.follows,
+                id: album.libraryID,
+                value: enabled ? album : nil,
+                updatedAt: .now
+            )
+            persistSyncState()
+            notifySyncChange()
         } catch { Diagnostics.record("albums.save.failed", error: error) }
     }
 
     func toggle(_ drama: Drama) {
-        if isSaved(drama) { favorites.removeAll { $0.id == drama.id } }
-        else { favorites.insert(drama, at: 0) }
+        let saved = !isSaved(drama)
+        if saved { favorites.insert(drama, at: 0) }
+        else { favorites.removeAll { $0.id == drama.id } }
         do { defaults.set(try JSONEncoder().encode(favorites), forKey: "favorites") }
         catch { Diagnostics.record("favorites.save.failed", error: error) }
+        upsertSyncEntry(
+            keyPath: \.favorites,
+            id: drama.id,
+            value: saved ? drama : nil,
+            updatedAt: .now
+        )
+        persistSyncState()
+        notifySyncChange()
     }
 
     func progress(_ drama: Drama) -> ProgressRecord? { history.first { $0.drama.id == drama.id } }
@@ -157,6 +187,14 @@ final class Library {
         history.insert(updated, at: 0)
         history = Array(history.prefix(100))
         saveHistory()
+        upsertSyncEntry(
+            keyPath: \.history,
+            id: drama.id,
+            value: updated,
+            updatedAt: updated.updatedAt
+        )
+        persistSyncState()
+        notifySyncChange()
     }
 
     func markCompleted(_ drama: Drama, episode: Int, duration: Double = 0) {
@@ -174,6 +212,14 @@ final class Library {
         history.insert(updated, at: 0)
         history = Array(history.prefix(100))
         saveHistory()
+        upsertSyncEntry(
+            keyPath: \.history,
+            id: drama.id,
+            value: updated,
+            updatedAt: updated.updatedAt
+        )
+        persistSyncState()
+        notifySyncChange()
     }
 
     func resumeEpisode(in episodes: [Episode], for drama: Drama) -> Episode? {
@@ -201,6 +247,12 @@ final class Library {
         let snapshot = history
         history = []
         saveHistory()
+        let now = Date.now
+        for record in snapshot {
+            upsertSyncEntry(keyPath: \.history, id: record.drama.id, value: nil, updatedAt: now)
+        }
+        persistSyncState()
+        notifySyncChange()
         return snapshot
     }
 
@@ -209,11 +261,141 @@ final class Library {
         let merged = history + snapshot.filter { seen.insert($0.drama.id).inserted }
         history = Array(merged.prefix(100))
         saveHistory()
+        let now = Date.now
+        for record in snapshot {
+            upsertSyncEntry(keyPath: \.history, id: record.drama.id, value: record, updatedAt: now)
+        }
+        persistSyncState()
+        notifySyncChange()
+    }
+
+    func recordSearch(_ query: String) {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return }
+        searchHistory.removeAll { $0.localizedCaseInsensitiveCompare(term) == .orderedSame }
+        searchHistory.insert(term, at: 0)
+        searchHistory = Array(searchHistory.prefix(8))
+        defaults.set(searchHistory, forKey: "searchHistory")
+        syncState.search = LibrarySearchSync(terms: searchHistory, updatedAt: .now)
+        persistSyncState()
+        notifySyncChange()
+    }
+
+    func clearSearchHistory() {
+        guard !searchHistory.isEmpty else { return }
+        searchHistory = []
+        defaults.removeObject(forKey: "searchHistory")
+        syncState.search = LibrarySearchSync(terms: [], updatedAt: .now)
+        persistSyncState()
+        notifySyncChange()
     }
 
     func saveHistory() {
         do { defaults.set(try JSONEncoder().encode(history), forKey: "history") }
         catch { Diagnostics.record("history.save.failed", error: error) }
+    }
+
+    var syncSnapshot: LibrarySyncSnapshot {
+        syncState
+    }
+
+    /// Applies the merged server state without echoing it back to the server.
+    /// Per-item timestamps and tombstones make removals on either device win
+    /// over stale copies while keeping unrelated changes from both sides.
+    func applyRemoteSync(_ remote: LibrarySyncSnapshot) {
+        syncState = syncState.merged(with: remote)
+        applySyncStateToLegacyValues()
+        persistLocalValues()
+        persistSyncState()
+    }
+
+    private func reconcileLegacyState() {
+        let now = Date.distantPast
+        for (index, drama) in favorites.enumerated() where !syncState.favorites.contains(where: { $0.id == drama.id }) {
+            syncState.favorites.append(
+                .init(id: drama.id, value: drama, updatedAt: now.addingTimeInterval(-Double(index)))
+            )
+        }
+        for (index, album) in follows.enumerated() where !syncState.follows.contains(where: { $0.id == album.libraryID }) {
+            syncState.follows.append(
+                .init(id: album.libraryID, value: album, updatedAt: now.addingTimeInterval(-Double(index)))
+            )
+        }
+        for record in history where !syncState.history.contains(where: { $0.id == record.drama.id }) {
+            syncState.history.append(.init(id: record.drama.id, value: record, updatedAt: record.updatedAt))
+        }
+        if syncState.search.updatedAt == .distantPast, searchHistory != syncState.search.terms {
+            syncState.search = LibrarySearchSync(terms: searchHistory, updatedAt: .distantPast)
+        }
+        applySyncStateToLegacyValues()
+        persistLocalValues()
+        persistSyncState()
+    }
+
+    private func rebuildSyncState() {
+        let epoch = Date.distantPast
+        syncState = LibrarySyncSnapshot(
+            favorites: favorites.enumerated().map {
+                .init(id: $0.element.id, value: $0.element,
+                      updatedAt: epoch.addingTimeInterval(-Double($0.offset)))
+            },
+            follows: follows.enumerated().map {
+                .init(id: $0.element.libraryID, value: $0.element,
+                      updatedAt: epoch.addingTimeInterval(-Double($0.offset)))
+            },
+            history: history.map {
+                .init(id: $0.drama.id, value: $0, updatedAt: $0.updatedAt)
+            },
+            search: LibrarySearchSync(terms: searchHistory, updatedAt: epoch)
+        )
+    }
+
+    private func applySyncStateToLegacyValues() {
+        favorites = syncState.favorites.compactMap { entry in
+            entry.deleted ? nil : entry.value
+        }
+        follows = syncState.follows.compactMap { entry in
+            entry.deleted ? nil : entry.value
+        }
+        history = syncState.history.compactMap { entry in
+            entry.deleted ? nil : entry.value
+        }
+        .sorted { $0.updatedAt > $1.updatedAt }
+        history = Array(history.prefix(100))
+        searchHistory = Array(syncState.search.terms.prefix(8))
+    }
+
+    private func upsertSyncEntry<Value>(
+        keyPath: WritableKeyPath<LibrarySyncSnapshot, [LibrarySyncEntry<Value>]>,
+        id: String,
+        value: Value?,
+        updatedAt: Date
+    ) {
+        var entries = syncState[keyPath: keyPath]
+        entries.removeAll { $0.id == id }
+        entries.append(.init(id: id, value: value, updatedAt: updatedAt))
+        syncState[keyPath: keyPath] = entries
+    }
+
+    private func notifySyncChange() {
+        syncDidChange?()
+    }
+
+    private func persistSyncState() {
+        do { defaults.set(try JSONEncoder().encode(syncState), forKey: syncStateKey) }
+        catch { Diagnostics.record("library.sync.save.failed", error: error) }
+    }
+
+    private func persistLocalValues() {
+        do {
+            defaults.set(try JSONEncoder().encode(favorites), forKey: "favorites")
+            defaults.set(try JSONEncoder().encode(follows), forKey: "followedAlbums")
+            defaults.set(try JSONEncoder().encode(history), forKey: "history")
+        } catch {
+            Diagnostics.record("library.local.save.failed", error: error)
+        }
+        if searchHistory.isEmpty { defaults.removeObject(forKey: "searchHistory") }
+        else { defaults.set(searchHistory, forKey: "searchHistory") }
     }
 }
 

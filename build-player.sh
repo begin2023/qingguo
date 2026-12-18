@@ -19,7 +19,8 @@ cd "ffmpeg-$version"
 export MACOSX_DEPLOYMENT_TARGET=15.0
 ./configure --disable-autodetect --disable-doc --disable-debug --disable-network \
     --disable-everything --disable-programs --enable-ffmpeg --disable-avdevice \
-    --enable-protocol=file --enable-demuxer=mov,matroska --enable-muxer=mp4 \
+    --enable-protocol=file --enable-demuxer=mov,matroska --enable-muxer=mp4,image2 \
+    --enable-encoder=mjpeg --enable-filter=scale \
     --enable-parser=aac,h264,hevc,ac3 --enable-decoder=aac,h264,hevc,ac3,eac3 > ../configure.log
 make -j 6 ffmpeg > ../make.log
 install -m 755 ffmpeg ../LocalRemux

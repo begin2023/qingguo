@@ -17,7 +17,7 @@ struct Preferences: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 10) {
                 BrandIcon().frame(width: 42, height: 42)
-                Text("果果设置").font(.system(size: 22, weight: .bold))
+                Text("轻果设置").font(.system(size: 22, weight: .bold))
                 Spacer()
                 Button(action: Diagnostics.reveal) {
                     Label("查看日志", systemImage: "doc.text.magnifyingglass")

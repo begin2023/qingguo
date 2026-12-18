@@ -10,7 +10,7 @@ private final class PhoneLocalAccess {
         let bookmarks: [Data]
     }
 
-    private static let file = URL.applicationSupportDirectory.appending(path: "local-access.plist")
+    private static let file = URL.applicationSupportDirectory.appending(path: PhoneTestEnvironment.localAccessFile)
     private let scoped: [URL]
     let urls: [URL]
     let folder: Bool
@@ -56,6 +56,7 @@ struct PhoneLocal: View {
         let first: LocalVideo
     }
 
+    let sync: PhoneSyncCoordinator
     @State private var library = LocalPlaylist(restorePaths: false)
     @State private var access: PhoneLocalAccess?
     @State private var restored = false
@@ -63,6 +64,7 @@ struct PhoneLocal: View {
     @State private var folderMode = false
     @State private var message: String?
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
     @State private var sort = LocalSortOrder.name
     @State private var playing: Queue?
     @State private var showingMac = false
@@ -78,37 +80,71 @@ struct PhoneLocal: View {
                     empty
                 }
             }
-            .navigationTitle("本地视频")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("来自 Mac", systemImage: "macbook.and.iphone") {
-                        showingMac = true
-                    }
-                    .accessibilityLabel("来自 Mac")
-                }
-                if access != nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            importButtons
-                            if library.folder != nil {
-                                Button("重新扫描", systemImage: "arrow.clockwise") { library.refresh() }
+            .navigationDestination(isPresented: $showingMac) { PhoneLANView(client: sync.client) }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(alignment: .center, spacing: 8) {
+                    ZStack {
+                        Text("本地视频")
+                            .font(.title.bold())
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("localTitle")
+                        HStack {
+                            Spacer()
+                            if access != nil {
+                                Menu {
+                                    importButtons
+                                    Button("来自 Mac", systemImage: "macbook.and.iphone") {
+                                        showingMac = true
+                                    }
+                                    if library.folder != nil {
+                                        Button("重新扫描", systemImage: "arrow.clockwise") { library.refresh() }
+                                    }
+                                    Button("移除列表", systemImage: "xmark.circle", role: .destructive) {
+                                        library.clear()
+                                        access = nil
+                                        search = ""
+                                        PhoneLocalAccess.clear()
+                                    }
+                                } label: {
+                                    Label("管理本地视频", systemImage: "ellipsis.circle")
+                                }
                             }
-                            Button("移除列表", systemImage: "xmark.circle", role: .destructive) {
-                                library.clear()
-                                access = nil
-                                search = ""
-                                PhoneLocalAccess.clear()
-                            }
-                        } label: {
-                            Label("管理本地视频", systemImage: "ellipsis.circle")
                         }
                     }
+                    if !library.files.isEmpty {
+                        PhoneSearchBar(
+                            text: $search,
+                            prompt: "搜索视频或子文件夹",
+                            focus: $searchFocused,
+                            onSubmit: { searchFocused = false }
+                        )
+                    }
                 }
+                .padding(.horizontal, 20)
+                .padding(.top, 4)
+                .padding(.bottom, 8)
+                .background(Color(.systemBackground).ignoresSafeArea(edges: .top))
             }
+            .toolbar(.hidden, for: .navigationBar)
         }
         .task {
             guard !restored else { return }
             restored = true
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-GuoguoUITestLocalFiles") {
+                let documents = URL.documentsDirectory
+                let files = ((try? FileManager.default.contentsOfDirectory(
+                    at: documents, includingPropertiesForKeys: nil
+                )) ?? [])
+                    .filter(LocalPlaylist.supports)
+                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                if !files.isEmpty {
+                    open(PhoneLocalAccess(urls: files, folder: false), restoring: false)
+                    return
+                }
+            }
+            #endif
             do {
                 if let selection = try PhoneLocalAccess.restore() { open(selection, restoring: true) }
             } catch {
@@ -129,9 +165,6 @@ struct PhoneLocal: View {
         } message: { Text(message ?? "") }
         .fullScreenCover(item: $playing) { queue in
             PhoneLocalPlayer(library: library, videos: queue.videos, first: queue.first)
-        }
-        .fullScreenCover(isPresented: $showingMac) {
-            NavigationStack { PhoneLANView() }
         }
     }
 
@@ -160,24 +193,42 @@ struct PhoneLocal: View {
             Text(library.skipped ? "部分文件无法访问，请重新选择文件夹。" : "从「文件」中选取视频，或打开文件夹连续播放。")
         } actions: {
             VStack(spacing: 12) {
-                Button("打开文件夹", systemImage: "folder") {
+                localAction("打开文件夹", systemImage: "folder",
+                            identifier: "localOpenFolder", prominent: true) {
                     folderMode = true
                     importing = true
                 }
-                .buttonStyle(.borderedProminent)
-                Button("选择视频", systemImage: "film") {
+                localAction("选择视频", systemImage: "film", identifier: "localPickVideo") {
                     folderMode = false
                     importing = true
                 }
-                .buttonStyle(.bordered)
-                Button("来自 Mac", systemImage: "macbook.and.iphone") {
+                localAction("来自 Mac", systemImage: "macbook.and.iphone",
+                            identifier: "localFromMac") {
                     showingMac = true
                 }
-                .buttonStyle(.bordered)
             }
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
         }
+    }
+
+    private func localAction(
+        _ title: String,
+        systemImage: String,
+        identifier: String,
+        prominent: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.headline)
+                .frame(width: 210, height: 46)
+                .foregroundStyle(prominent ? Color.white : Color.coral)
+                .background(
+                    prominent ? Color.coral : Color.coral.opacity(0.16),
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder private var importButtons: some View {
@@ -224,6 +275,7 @@ struct PhoneLocal: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("localVideoRow")
                 }
             } header: {
                 HStack {
@@ -241,7 +293,7 @@ struct PhoneLocal: View {
             }
         }
         .listStyle(.plain)
-        .searchable(text: $search, prompt: "搜索视频或子文件夹")
+        .scrollDismissesKeyboard(.interactively)
         .overlay { if videos.isEmpty { ContentUnavailableView.search(text: search) } }
     }
 }

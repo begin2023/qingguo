@@ -19,6 +19,20 @@ struct LANServerTests {
         return try #require(object["token"] as? String)
     }
 
+    private func connect(_ handler: LANServerRequestHandler, id: String = UUID().uuidString,
+                         name: String = "直连 iPhone") throws -> (token: String, deviceID: String) {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "deviceID": id,
+            "deviceName": name
+        ])
+        let response = handler.handle(LANServerRequest(method: "POST", target: "/v1/connect", body: body))
+        #expect(response.status == 200)
+        let object = try #require(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+        let device = try #require(object["device"] as? [String: Any])
+        return (try #require(object["token"] as? String),
+                try #require(device["id"] as? String))
+    }
+
     private func auth(_ token: String, method: String = "GET", path: String, body: Data = Data(),
                       headers: [String: String] = [:]) -> LANServerRequest {
         var values = headers
@@ -45,6 +59,78 @@ struct LANServerTests {
         let expiredCode = handler.issuePairingCode(now: now)
         let expired = try JSONSerialization.data(withJSONObject: ["code": expiredCode, "deviceName": "y"])
         #expect(handler.handle(LANServerRequest(method: "POST", target: "/v1/pair", body: expired), now: now.addingTimeInterval(301)).status == 410)
+    }
+
+    @Test func directConnectNeedsNoPairingCodeAndReusesDeviceID() throws {
+        let handler = LANServerRequestHandler(deviceName: "客厅 Mac", store: .memory)
+        let info = handler.handle(LANServerRequest(method: "GET", target: "/v1/info"))
+        let object = try #require(JSONSerialization.jsonObject(with: info.body) as? [String: Any])
+        #expect(object["protocolVersion"] as? Int == 2)
+        #expect(object["requiresPairing"] as? Bool == false)
+        #expect(object["directConnect"] as? Bool == true)
+
+        let id = UUID().uuidString
+        let first = try connect(handler, id: id, name: "卧室 iPhone")
+        let second = try connect(handler, id: id, name: "卧室 iPhone 改名")
+        #expect(first.deviceID == id)
+        #expect(second.deviceID == id)
+        #expect(first.token != second.token)
+        #expect(handler.pairedDevices.count == 1)
+        #expect(handler.pairedDevices.first?.name == "卧室 iPhone 改名")
+        #expect(handler.handle(auth(first.token, path: "/v1/media")).status == 401)
+        #expect(handler.handle(auth(second.token, path: "/v1/media")).status == 200)
+    }
+
+    @Test func syncMergesPerItemAndKeepsTombstones() throws {
+        let handler = LANServerRequestHandler(store: .memory)
+        let phone = try connect(handler, name: "同步 iPhone")
+        let older = Date(timeIntervalSince1970: 1_000)
+        let newer = Date(timeIntervalSince1970: 2_000)
+        let drama = Drama(id: "drama-1", title: "测试短剧", cover: "cover", count: 3)
+        let progress = ProgressRecord(
+            drama: drama, episode: 2, seconds: 42, duration: 90, updatedAt: older
+        )
+        let first = LibrarySyncSnapshot(
+            favorites: [.init(id: drama.id, value: drama, updatedAt: older)],
+            follows: [],
+            history: [.init(id: drama.id, value: progress, updatedAt: older)],
+            search: LibrarySearchSync(terms: ["总裁"], updatedAt: older)
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let posted = handler.handle(auth(
+            phone.token, method: "POST", path: "/v1/sync", body: try encoder.encode(first)
+        ))
+        #expect(posted.status == 200)
+        let merged = try #require(JSONSerialization.jsonObject(with: posted.body) as? [String: Any])
+        #expect(merged["revision"] as? Int == 1)
+
+        let removed = LibrarySyncSnapshot(
+            favorites: [.init(id: drama.id, value: nil, updatedAt: newer)],
+            follows: [],
+            history: [.init(id: drama.id, value: nil, updatedAt: newer)],
+            search: LibrarySearchSync(terms: [], updatedAt: newer)
+        )
+        let removedResponse = handler.handle(auth(
+            phone.token, method: "POST", path: "/v1/sync", body: try encoder.encode(removed)
+        ))
+        #expect(removedResponse.status == 200)
+        #expect(handler.currentLibrarySnapshot.favorites.first?.deleted == true)
+        #expect(handler.currentLibrarySnapshot.history.first?.deleted == true)
+        #expect(handler.currentLibrarySnapshot.search.terms.isEmpty)
+
+        let stale = handler.handle(auth(
+            phone.token, method: "POST", path: "/v1/sync", body: try encoder.encode(first)
+        ))
+        #expect(stale.status == 200)
+        #expect(handler.currentLibrarySnapshot.favorites.first?.deleted == true)
+        #expect(handler.currentLibrarySnapshot.history.first?.deleted == true)
+        #expect(handler.currentLibrarySnapshot.search.terms.isEmpty)
+
+        let get = handler.handle(auth(phone.token, path: "/v1/sync"))
+        #expect(get.status == 200)
+        let fetched = try JSONSerialization.jsonObject(with: get.body) as? [String: Any]
+        #expect(fetched?["revision"] as? Int == 2)
     }
 
     @Test func pairingLocksAfterRepeatedFailures() throws {
@@ -101,6 +187,7 @@ struct LANServerTests {
         let token = try pair(handler, code: code)
         let response = handler.handle(auth(token, path: "/v1/media"))
         #expect(response.status == 200)
+        #expect(response.deviceID == handler.pairedDevices.first?.id)
         let object = try #require(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
         let items = try #require(object["items"] as? [[String: Any]])
         #expect(items.count == 1)
@@ -204,13 +291,7 @@ struct LANServerTests {
         let server = LANServer(handler: handler)
         try server.start()
         defer { server.stop() }
-        var port: UInt16?
-        for _ in 0..<50 {
-            port = server.port
-            if port != nil { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let boundPort = try #require(port)
+        let boundPort = try await server.waitUntilReady()
         let response = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(boundPort)/v1/info")!)
         #expect((response.1 as? HTTPURLResponse)?.statusCode == 200)
         let info = try JSONSerialization.jsonObject(with: response.0) as? [String: Any]
@@ -297,6 +378,18 @@ struct LANServerTests {
             "completed": false, "baseRevision": 0
         ])
         #expect(first.handle(auth(token, method: "POST", path: "/v1/progress", body: update)).status == 200)
+        let drama = Drama(id: "persisted", title: "持久化", cover: "", count: 1)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let snapshot = LibrarySyncSnapshot(
+            favorites: [.init(id: drama.id, value: drama, updatedAt: Date(timeIntervalSince1970: 3_000))],
+            follows: [],
+            history: [],
+            search: LibrarySearchSync(terms: ["持久化"], updatedAt: Date(timeIntervalSince1970: 3_000))
+        )
+        #expect(first.handle(auth(
+            token, method: "POST", path: "/v1/sync", body: try encoder.encode(snapshot)
+        )).status == 200)
 
         let file = try #require(store.url)
         let permissions = try #require(
@@ -315,6 +408,8 @@ struct LANServerTests {
         #expect(progress.count == 1)
         #expect(progress.first?.seconds == 4)
         #expect(progress.first?.revision == 1)
+        #expect(restored.currentLibrarySnapshot.favorites.first?.id == "persisted")
+        #expect(restored.currentLibrarySnapshot.search.terms == ["持久化"])
 
         restored.revokeDevice(id: restored.pairedDevices[0].id)
         let afterRevoke = LANServerRequestHandler(store: store)
@@ -381,6 +476,10 @@ struct LANServerTests {
         #expect(recorder.snapshot.count == 1)
         #expect(recorder.snapshot.first?.0 == mediaID)
         #expect(recorder.snapshot.first?.1.seconds == 3)
+        let echoed = try #require(handler.upsertLocalProgress(
+            mediaID: mediaID, seconds: 3.0, duration: 10.0, completed: false
+        ))
+        #expect(echoed.revision == 1)
 
         let local = try #require(handler.upsertLocalProgress(
             mediaID: mediaID, seconds: 8.0, duration: 10.0, completed: false

@@ -6,7 +6,6 @@ struct LANShareView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
     @ViewState private var choosingRoots = false
-    @ViewState private var now = Date()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -29,12 +28,6 @@ struct LANShareView: View {
             guard case let .success(urls) = result else { return }
             model.addRoots(urls)
         }
-        .task {
-            while !Task.isCancelled {
-                now = Date()
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
     }
 
     private var header: some View {
@@ -42,7 +35,7 @@ struct LANShareView: View {
             Image(systemName: "wifi").font(.title2).foregroundStyle(Color.coral)
             VStack(alignment: .leading, spacing: 2) {
                 Text("局域网共享").font(.system(size: 22, weight: .bold))
-                Text("让已配对的 iPhone 在家访问这台 Mac 上的视频")
+                Text("让同一局域网内的 iPhone 直接发现并连接这台 Mac")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -68,7 +61,9 @@ struct LANShareView: View {
             }
             if model.isEnabled {
                 Divider()
-                pairingRow
+                Label("无需配对码。手机打开「来自 Mac」后会直接连接；只有下面明确添加的内容可见。",
+                      systemImage: "sparkles")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let message = model.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(.orange)
@@ -99,42 +94,6 @@ struct LANShareView: View {
         guard model.isEnabled else { return "默认关闭，只允许你在下面明确添加的内容" }
         if model.sharedMediaCount > 0 { return "已共享 \(model.sharedMediaCount) 个视频 · 仅限当前局域网" }
         return "正在统计共享内容 · 仅限当前局域网"
-    }
-
-    @ViewBuilder private var pairingRow: some View {
-        if let pairing = model.pairing {
-            let remaining = max(0, Int(pairing.expiresAt.timeIntervalSince(now)))
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("配对码").font(.caption).foregroundStyle(.secondary)
-                    Text(pairing.code)
-                        .font(.system(size: 25, weight: .bold, design: .monospaced))
-                        .tracking(4)
-                        .textSelection(.enabled)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 5) {
-                    Text(remaining > 0 ? "\(remaining / 60):\(String(format: "%02d", remaining % 60)) 后失效" : "配对码已失效")
-                        .font(.caption).foregroundStyle(remaining > 0 ? Color.secondary : Color.orange)
-                    Button("更换配对码") { model.refreshPairing() }
-                        .buttonStyle(.appSecondary)
-                        .disabled(model.busy)
-                }
-            }
-        } else {
-            HStack {
-                Text(model.phase == .running ? "配对码已失效，请更换后再配对" : "正在生成配对码…")
-                    .font(.caption).foregroundStyle(model.phase == .running ? .orange : .secondary)
-                Spacer()
-                if model.phase == .running {
-                    Button("生成新配对码") { model.refreshPairing() }
-                        .buttonStyle(.appSecondary)
-                        .disabled(model.busy)
-                } else {
-                    ProgressView().controlSize(.small)
-                }
-            }
-        }
     }
 
     private var rootsSection: some View {
@@ -186,32 +145,11 @@ struct LANShareView: View {
 
     private var devicesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("已配对的设备", systemImage: "iphone")
+            Label("已连接的设备", systemImage: "iphone")
                 .font(.system(size: 15, weight: .bold))
-            if !model.pendingDevices.isEmpty {
-                VStack(spacing: 8) {
-                    ForEach(model.pendingDevices) { device in
-                        HStack(spacing: 10) {
-                            Image(systemName: "iphone.gen3").foregroundStyle(.orange)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(device.name).lineLimit(1)
-                                Text("请求连接 · 请确认是你自己的手机").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("拒绝") { model.reject(device) }
-                                .buttonStyle(.appSecondary).disabled(model.busy)
-                            Button("允许") { model.approve(device) }
-                                .buttonStyle(.borderedProminent).tint(.coral)
-                                .disabled(model.busy)
-                        }
-                        .padding(.horizontal, 12).frame(height: 54)
-                    }
-                }
-                .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
-            }
             if model.devices.isEmpty {
-                ContentUnavailableView("还没有配对的手机", systemImage: "iphone.slash",
-                                       description: Text("开启共享后，在 iPhone 果果的「本地」页输入配对码。"))
+                ContentUnavailableView("还没有连接过手机", systemImage: "iphone.slash",
+                                       description: Text("开启共享后，在 iPhone 轻果的「本地」页打开「来自 Mac」，发现后会直接连接。"))
                     .frame(maxWidth: .infinity, minHeight: 100)
                     .background(scheme == .dark ? Color.white.opacity(0.04) : .white,
                                 in: RoundedRectangle(cornerRadius: 14))
@@ -222,11 +160,11 @@ struct LANShareView: View {
                             Image(systemName: "iphone").foregroundStyle(.green)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(device.name).lineLimit(1)
-                                Text("配对于 \(device.pairedAt.formatted(date: .abbreviated, time: .shortened))")
+                                Text("最近连接于 \(device.pairedAt.formatted(date: .abbreviated, time: .shortened))")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("移除授权") { model.revoke(device) }
+                            Button("断开") { model.revoke(device) }
                                 .buttonStyle(.appSecondary).disabled(model.busy)
                         }
                         .padding(.horizontal, 12).frame(height: 52)
@@ -241,9 +179,9 @@ struct LANShareView: View {
 
     private var privacyNote: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("手机只能读取你在 Mac 上明确添加的视频，不能浏览其他目录，也不能修改、移动或删除原文件。移除授权后，手机将无法继续访问。",
+            Label("手机只能读取你在 Mac 上明确添加的视频，不能浏览其他目录，也不能修改、移动或删除原文件。断开后需要重新点一次「重试」才会再次连接。",
                   systemImage: "lock.shield")
-            Label("共享期间可以关闭屏幕或锁定 Mac，果果会保持网络服务并阻止自动睡眠。合盖或手动让 Mac 进入睡眠会断开连接。",
+            Label("共享期间可以关闭屏幕或锁定 Mac，轻果会保持网络服务并阻止自动睡眠。合盖或手动让 Mac 进入睡眠会断开连接。",
                   systemImage: "moon.zzz")
         }
         .font(.caption).foregroundStyle(.secondary)

@@ -7,12 +7,15 @@ import UIKit
 struct PhonePlayer: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
-    @AppStorage("quality") private var quality = Limits.quality
-    @AppStorage("diskMB") private var diskMB = Limits.disk
-    @AppStorage("autoplay") private var autoplay = true
-    @AppStorage("preload") private var preload = true
-    @AppStorage("danmakuEnabled") private var danmaku = true
-    @AppStorage("playbackRate") private var rate = 1.0
+    @AppStorage("quality", store: PhoneTestEnvironment.store) private var quality = Limits.quality
+    @AppStorage("diskMB", store: PhoneTestEnvironment.store) private var diskMB = Limits.disk
+    @AppStorage("autoplay", store: PhoneTestEnvironment.store) private var autoplay = true
+    @AppStorage("preload", store: PhoneTestEnvironment.store) private var preload = true
+    @AppStorage("danmakuEnabled", store: PhoneTestEnvironment.store) private var danmaku = true
+    @AppStorage("danmakuSize", store: PhoneTestEnvironment.store) private var danmakuSize = 19
+    @AppStorage("danmakuArea", store: PhoneTestEnvironment.store) private var danmakuArea = 25
+    @AppStorage("danmakuOpacity", store: PhoneTestEnvironment.store) private var danmakuOpacity = 0.9
+    @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = 1.0
     @State private var session: PhonePlayback
     @State private var request = UUID()
     @State private var target: Episode?
@@ -20,6 +23,7 @@ struct PhonePlayer: View {
     @State private var failure: String?
     @State private var choosingEpisode = false
     @State private var showingSeries = false
+    @State private var showingDanmakuSettings = false
     @State private var controls = true
     @State private var hideToken = UUID()
     @State private var paused = false
@@ -85,13 +89,15 @@ struct PhonePlayer: View {
             }
         }
         .foregroundStyle(.white)
+        .phoneEdgeSwipeBack { dismiss() }
         .preferredColorScheme(.dark)
         .statusBarHidden(!controls && session.ready)
         .persistentSystemOverlays(controls ? .automatic : .hidden)
         .task(id: request) { await play(request) }
         .task(id: hideToken) {
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            guard session.ready, !paused, !seeking, !choosingEpisode, !showingSeries else { return }
+            guard session.ready, !paused, !seeking, !choosingEpisode, !showingSeries,
+                  !showingDanmakuSettings else { return }
             withAnimation(.easeOut(duration: 0.2)) { controls = false }
         }
         .onChange(of: phase, initial: true) {
@@ -102,6 +108,10 @@ struct PhonePlayer: View {
             select(session.current, pause: session.ready && player.timeControlStatus == .paused)
         }
         .onChange(of: rate) { player.applyPlaybackRate(speed); showControls() }
+        .onChange(of: danmaku) { showControls() }
+        .onChange(of: danmakuSize) { showControls() }
+        .onChange(of: danmakuArea) { showControls() }
+        .onChange(of: danmakuOpacity) { showControls() }
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in monitor() }
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             if session.ready && !paused && !seeking { session.save() }
@@ -130,6 +140,10 @@ struct PhonePlayer: View {
             }
             .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $showingDanmakuSettings, onDismiss: showControls) {
+            PhoneDanmakuSettings()
+                .presentationDetents([.medium]).presentationDragIndicator(.visible)
+        }
     }
 
     private var gestureSurface: some View {
@@ -151,7 +165,7 @@ struct PhonePlayer: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Button { dismiss() } label: { icon("chevron.down") }.accessibilityLabel("关闭播放")
+            Button { dismiss() } label: { icon("chevron.left") }.accessibilityLabel("关闭播放")
             VStack(alignment: .leading, spacing: 3) {
                 Text(drama.title).font(.headline).lineLimit(1)
                 if let episode = session.current {
@@ -168,7 +182,7 @@ struct PhonePlayer: View {
                 Toggle("自动播放下一集", isOn: $autoplay)
                 Toggle("预缓存下一集", isOn: $preload)
             } label: { icon("ellipsis.circle") }.accessibilityLabel("更多播放选项")
-        }.padding(.horizontal, 10).padding(.top, 4)
+        }.padding(.horizontal, 16).padding(.top, 4)
     }
 
     private func icon(_ symbol: String) -> some View {
@@ -204,10 +218,27 @@ struct PhonePlayer: View {
                 }.font(.caption.monospacedDigit())
             }
             HStack(spacing: 6) {
-                Button { danmaku.toggle(); showControls() } label: {
+                Menu {
+                    Toggle("显示弹幕", isOn: $danmaku)
+                    Divider()
+                    Picker("字号", selection: $danmakuSize) {
+                        Text("小").tag(15)
+                        Text("中").tag(19)
+                        Text("大").tag(24)
+                    }
+                    Picker("区域", selection: $danmakuArea) {
+                        Text("顶部").tag(25)
+                        Text("半屏").tag(50)
+                        Text("全屏").tag(100)
+                    }
+                    Divider()
+                    Button("更多弹幕设置…") { showingDanmakuSettings = true }
+                } label: {
                     Label("弹幕", systemImage: danmaku ? "text.bubble.fill" : "text.bubble")
                         .foregroundStyle(danmaku ? Color.white : Color.secondary)
-                }.accessibilityValue(danmaku ? "已开启" : "已关闭")
+                }
+                .accessibilityLabel("弹幕设置")
+                .accessibilityValue(danmaku ? "已开启" : "已关闭")
                 Spacer(minLength: 0)
                 Menu {
                     Picker("清晰度", selection: $quality) {
@@ -346,6 +377,42 @@ struct PhonePlayer: View {
     }
 }
 
+struct PhoneDanmakuSettings: View {
+    @AppStorage("danmakuEnabled", store: PhoneTestEnvironment.store) private var enabled = true
+    @AppStorage("danmakuSize", store: PhoneTestEnvironment.store) private var size = 19
+    @AppStorage("danmakuArea", store: PhoneTestEnvironment.store) private var area = 25
+    @AppStorage("danmakuOpacity", store: PhoneTestEnvironment.store) private var opacity = 0.9
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Toggle("显示弹幕", isOn: $enabled)
+                Picker("字号", selection: $size) {
+                    Text("小").tag(15)
+                    Text("中").tag(19)
+                    Text("大").tag(24)
+                }
+                Picker("显示区域", selection: $area) {
+                    Text("顶部").tag(25)
+                    Text("半屏").tag(50)
+                    Text("全屏").tag(100)
+                }
+                LabeledContent("不透明度") {
+                    Slider(value: $opacity, in: 0.2...1)
+                }
+            }
+            .navigationTitle("弹幕设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 private struct PhoneVideoSurface: UIViewRepresentable {
     final class Surface: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -360,5 +427,69 @@ private struct PhoneVideoSurface: UIViewRepresentable {
     }
     static func dismantleUIView(_ view: Surface, coordinator: ()) {
         (view.layer as? AVPlayerLayer)?.player = nil
+    }
+}
+
+struct PhoneEdgeSwipeBackPolicy {
+    static let edgeWidth: CGFloat = 28
+    static let minimumTravel: CGFloat = 72
+
+    static func shouldDismiss(startLocation: CGPoint, translation: CGSize) -> Bool {
+        guard startLocation.x >= 0, startLocation.x <= edgeWidth,
+              translation.width >= minimumTravel else { return false }
+        return abs(translation.height) <= translation.width * 0.45
+    }
+}
+
+private struct PhoneEdgeSwipeBackModifier: ViewModifier {
+    let action: () -> Void
+    @State private var offset: CGFloat = 0
+    @State private var dismissing = false
+    @State private var width: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offset)
+            .simultaneousGesture(edgeGesture)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                width = newWidth
+            }
+    }
+
+    private var edgeGesture: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .onChanged { value in
+                guard !dismissing,
+                      value.startLocation.x >= 0,
+                      value.startLocation.x <= PhoneEdgeSwipeBackPolicy.edgeWidth,
+                      abs(value.translation.height) <= max(24, value.translation.width * 0.9) else { return }
+                offset = max(0, value.translation.width)
+            }
+            .onEnded { value in
+                guard !dismissing else { return }
+                if PhoneEdgeSwipeBackPolicy.shouldDismiss(
+                    startLocation: value.startLocation,
+                    translation: value.translation
+                ) {
+                    dismissing = true
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        offset = max(width, 320)
+                    } completion: {
+                        action()
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        offset = 0
+                    }
+                }
+            }
+    }
+}
+
+extension View {
+    func phoneEdgeSwipeBack(action: @escaping () -> Void) -> some View {
+        modifier(PhoneEdgeSwipeBackModifier(action: action))
     }
 }

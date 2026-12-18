@@ -5,12 +5,13 @@ final class LANShareCoordinator {
     private let handler: LANServerRequestHandler
     private let server: LANServer
     private weak var playlist: LocalPlaylist?
+    private weak var library: Library?
     private var isApplyingRemoteProgress = false
     private var sharingActivity: NSObjectProtocol?
     private(set) var isRunning = false
 
-    init(deviceName: String = Host.current().localizedName ?? "果果 Mac") {
-        handler = LANServerRequestHandler(deviceName: deviceName, requiresApproval: true)
+    init(deviceName: String = Host.current().localizedName ?? "轻果 Mac") {
+        handler = LANServerRequestHandler(deviceName: deviceName, requiresApproval: false)
         server = LANServer(handler: handler)
     }
 
@@ -20,14 +21,19 @@ final class LANShareCoordinator {
                 guard let self else { throw CancellationError() }
                 self.handler.replaceRoots(roots)
                 if !self.isRunning {
-                    try self.server.start()
+                    do {
+                        try self.server.start()
+                        _ = try await self.server.waitUntilReady()
+                    } catch {
+                        self.server.stop()
+                        throw error
+                    }
                     self.isRunning = true
                     self.sharingActivity = ProcessInfo.processInfo.beginActivity(
                         options: [.userInitiated, .idleSystemSleepDisabled],
-                        reason: "果果正在局域网共享视频"
+                        reason: "轻果正在局域网共享视频"
                     )
                 }
-                self.handler.issuePairingCode()
                 return self.snapshot()
             },
             stop: { [weak self] in
@@ -43,13 +49,12 @@ final class LANShareCoordinator {
                 self?.snapshot() ?? .stopped
             },
             rotatePairing: { [weak self] in
-                guard let self, self.isRunning else { throw CancellationError() }
-                self.handler.issuePairingCode()
-                return self.snapshot()
+                self?.snapshot() ?? .stopped
             },
             revoke: { [weak self] id in
                 guard let self else { throw CancellationError() }
                 self.handler.revokeDevice(id: id)
+                self.server.disconnect(deviceID: id)
                 return self.snapshot()
             },
             approve: { [weak self] id in
@@ -70,22 +75,37 @@ final class LANShareCoordinator {
         )
     }
 
-    func bind(playlist: LocalPlaylist) {
-        guard self.playlist !== playlist else { return }
+    func bind(library: Library, playlist: LocalPlaylist) {
+        let playlistChanged = self.playlist !== playlist
+        let libraryChanged = self.library !== library
         self.playlist = playlist
-        handler.setProgressDidChange { [weak self] mediaID, progress in
-            Task { @MainActor [weak self] in
-                self?.applyRemoteProgress(mediaID: mediaID, progress: progress)
+        self.library = library
+        if playlistChanged {
+            handler.setProgressDidChange { [weak self] mediaID, progress in
+                Task { @MainActor [weak self] in
+                    self?.applyRemoteProgress(mediaID: mediaID, progress: progress)
+                }
+            }
+            playlist.progressDidChange = { [weak self] url, progress in
+                self?.pushLocalProgress(url: url, progress: progress)
+            }
+            for remote in handler.progressRecords where remote.updatedBy != "mac" {
+                applyRemoteProgress(mediaID: remote.mediaID, progress: remote)
+            }
+            for (url, progress) in playlist.progressEntries() {
+                pushLocalProgress(url: url, progress: progress)
             }
         }
-        playlist.progressDidChange = { [weak self] url, progress in
-            self?.pushLocalProgress(url: url, progress: progress)
-        }
-        for remote in handler.progressRecords where remote.updatedBy != "mac" {
-            applyRemoteProgress(mediaID: remote.mediaID, progress: remote)
-        }
-        for (url, progress) in playlist.progressEntries() {
-            pushLocalProgress(url: url, progress: progress)
+        if libraryChanged {
+            handler.setLibraryDidChange { [weak self] snapshot in
+                Task { @MainActor [weak self] in
+                    self?.applyRemoteLibrary(snapshot)
+                }
+            }
+            library.syncDidChange = { [weak self] in
+                self?.pushLibrary()
+            }
+            _ = handler.mergeLibrary(library.syncSnapshot)
         }
     }
 
@@ -99,22 +119,25 @@ final class LANShareCoordinator {
     }
 
     private func snapshot() -> LANShareSnapshot {
-        let pairing = handler.currentPairingCode.flatMap { code in
-            handler.pairingExpiration.map { LANSharePairing(code: code, expiresAt: $0) }
-        }
         let devices = handler.pairedDevices.map {
             LANShareDevice(id: $0.id, name: $0.name, pairedAt: $0.pairedAt)
         }
-        let pending = handler.pendingDevices.map {
-            LANSharePendingDevice(id: $0.id, name: $0.name, requestedAt: $0.requestedAt)
-        }
         return LANShareSnapshot(
             isRunning: isRunning,
-            pairing: pairing,
+            pairing: nil,
             devices: devices,
-            pending: pending,
+            pending: [],
             sharedMediaCount: handler.sharedMediaCount
         )
+    }
+
+    private func pushLibrary() {
+        guard let library else { return }
+        _ = handler.mergeLibrary(library.syncSnapshot)
+    }
+
+    private func applyRemoteLibrary(_ snapshot: LibrarySyncSnapshot) {
+        library?.applyRemoteSync(snapshot)
     }
 
     private func pushLocalProgress(url: URL, progress: LocalVideoProgress) {
@@ -143,7 +166,8 @@ final class LANShareCoordinator {
             url,
             seconds: progress.seconds,
             duration: progress.duration,
-            completed: progress.completed
+            completed: progress.completed,
+            updatedAt: progress.updatedAt
         )
     }
 }

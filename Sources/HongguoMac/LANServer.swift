@@ -57,15 +57,17 @@ struct LANServerResponse: Equatable, Sendable {
     var fileURL: URL?
     var fileOffset: Int64
     var fileLength: Int64
+    var deviceID: String?
 
     init(status: Int, headers: [String: String] = [:], body: Data = Data(), fileURL: URL? = nil,
-         fileOffset: Int64 = 0, fileLength: Int64 = 0) {
+         fileOffset: Int64 = 0, fileLength: Int64 = 0, deviceID: String? = nil) {
         self.status = status
         self.headers = headers
         self.body = body
         self.fileURL = fileURL
         self.fileOffset = fileOffset
         self.fileLength = fileLength
+        self.deviceID = deviceID
     }
 }
 
@@ -79,12 +81,26 @@ enum LANServerError: Error, Equatable, Sendable {
     case conflict
 }
 
+enum LANServerStartError: LocalizedError, Equatable, Sendable {
+    case unavailable(String)
+    case stopped
+
+    var errorDescription: String? {
+        switch self {
+        case let .unavailable(message): message
+        case .stopped: "局域网共享已停止。"
+        }
+    }
+}
+
 struct LANServerStore: Sendable {
     struct State: Codable, Sendable {
         var version = 1
         var roots: [String]
         var devices: [StoredDevice]
         var progress: [LANServerProgress]
+        var librarySnapshot: LibrarySyncSnapshot?
+        var libraryRevision: Int?
     }
 
     struct StoredDevice: Codable, Sendable {
@@ -174,8 +190,12 @@ final class LANServerRequestHandler: @unchecked Sendable {
     private var pending: [String: PendingPairing] = [:]
     private var approvalRequired: Bool
     private var progress: [String: LANServerProgress] = [:]
+    private var librarySnapshot = LibrarySyncSnapshot.empty
+    private var libraryRevision = 0
+    private let mediaPreparer = LANMediaPreparer()
     private let store: LANServerStore
     private var progressDidChange: (@Sendable (String, LANServerProgress) -> Void)?
+    private var libraryDidChange: (@Sendable (LibrarySyncSnapshot) -> Void)?
     private var pairingCode: String?
     private var pairingExpiresAt: Date?
     private var pairingFailures = 0
@@ -185,7 +205,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
 
     init(
         roots: [URL] = [],
-        deviceName: String = "果果 Mac",
+        deviceName: String = "轻果 Mac",
         requiresApproval: Bool = false,
         store: LANServerStore = .standard(),
         progressDidChange: (@Sendable (String, LANServerProgress) -> Void)? = nil
@@ -203,6 +223,8 @@ final class LANServerRequestHandler: @unchecked Sendable {
             progress = Dictionary(uniqueKeysWithValues: saved.progress.map {
                 ($0.mediaID, $0)
             })
+            librarySnapshot = saved.librarySnapshot ?? .empty
+            libraryRevision = saved.libraryRevision ?? 0
         }
         self.deviceName = deviceName
         self.approvalRequired = requiresApproval
@@ -331,6 +353,32 @@ final class LANServerRequestHandler: @unchecked Sendable {
         lock.withLock { progressDidChange = handler }
     }
 
+    func setLibraryDidChange(_ handler: (@Sendable (LibrarySyncSnapshot) -> Void)?) {
+        lock.withLock { libraryDidChange = handler }
+    }
+
+    var currentLibrarySnapshot: LibrarySyncSnapshot {
+        lock.withLock { librarySnapshot }
+    }
+
+    /// Merges a client snapshot item by item. Deletions are persisted as
+    /// tombstones, so an offline device cannot resurrect an item merely by
+    /// reconnecting with an older local copy.
+    @discardableResult
+    func mergeLibrary(_ incoming: LibrarySyncSnapshot, now: Date = .now) -> LibrarySyncSnapshot {
+        let merged: LibrarySyncSnapshot = lock.withLock {
+            let next = librarySnapshot.merged(with: incoming)
+            guard next != librarySnapshot else { return librarySnapshot }
+            librarySnapshot = next
+            libraryRevision += 1
+            persistLocked()
+            return next
+        }
+        let callback = lock.withLock { libraryDidChange }
+        callback?(merged)
+        return merged
+    }
+
     var progressRecords: [LANServerProgress] {
         lock.withLock {
             progress.values.sorted { $0.mediaID < $1.mediaID }
@@ -365,7 +413,6 @@ final class LANServerRequestHandler: @unchecked Sendable {
         let isCompleted = completed || (duration > 0 && clampedSeconds >= duration - 2)
         return lock.withLock {
             if let current = progress[mediaID],
-               current.updatedBy == "mac",
                current.completed == isCompleted,
                abs(current.seconds - clampedSeconds) < 0.01,
                abs(current.duration - duration) < 0.01 {
@@ -392,7 +439,15 @@ final class LANServerRequestHandler: @unchecked Sendable {
             return Self.error(400, "请求路径无效")
         }
         if path == "/v1/info", request.method == "GET" {
-            return Self.json(200, InfoResponse(name: deviceName, protocolVersion: 1, requiresPairing: true))
+            return Self.json(200, InfoResponse(
+                name: deviceName,
+                protocolVersion: 2,
+                requiresPairing: false,
+                directConnect: true
+            ))
+        }
+        if path == "/v1/connect" {
+            return directConnect(request, now: now)
         }
         if path == "/v1/pair" {
             return pair(request, now: now)
@@ -408,6 +463,37 @@ final class LANServerRequestHandler: @unchecked Sendable {
         guard let device else {
             return Self.error(401, "需要配对凭据")
         }
+        var response = authorizedResponse(
+            request, path: path, components: components, device: device, now: now
+        )
+        response.deviceID = device.id
+        return response
+    }
+
+    /// Streaming requests may need a cached, AVFoundation-compatible remux.
+    /// Other endpoints stay synchronous and share the same handler used by
+    /// the unit tests.
+    func handleAsync(_ request: LANServerRequest, now: Date = .now) async -> LANServerResponse {
+        guard let mediaID = Self.streamMediaID(from: request),
+              request.method == "GET" || request.method == "HEAD" else {
+            return handle(request, now: now)
+        }
+        let device = authorizedDevice(request) ?? streamQueryToken(request).flatMap(authorizedDevice(token:))
+        guard let device else {
+            return Self.error(401, "需要配对凭据")
+        }
+        var response = await streamPrepared(mediaID: mediaID, request: request)
+        response.deviceID = device.id
+        return response
+    }
+
+    private func authorizedResponse(
+        _ request: LANServerRequest,
+        path: String,
+        components: [String],
+        device: LANServerDevice,
+        now: Date
+    ) -> LANServerResponse {
         if path == "/v1/media", request.method == "GET" {
             return mediaList()
         }
@@ -424,6 +510,13 @@ final class LANServerRequestHandler: @unchecked Sendable {
             switch request.method {
             case "GET": return progressResponse()
             case "POST": return updateProgress(request, device: device, now: now)
+            default: return Self.error(405, "不支持此请求")
+            }
+        }
+        if path == "/v1/sync" {
+            switch request.method {
+            case "GET": return libraryResponse()
+            case "POST": return updateLibrary(request)
             default: return Self.error(405, "不支持此请求")
             }
         }
@@ -509,6 +602,27 @@ final class LANServerRequestHandler: @unchecked Sendable {
         case .success(.pending(let id, let pollToken)):
             return Self.json(202, PendingPairResponse(state: "pending", requestID: id, pollToken: pollToken))
         }
+    }
+
+    private func directConnect(_ request: LANServerRequest, now: Date) -> LANServerResponse {
+        guard request.method == "POST" else { return Self.error(405, "不支持此请求") }
+        guard request.body.count <= 64 * 1024,
+              let body = try? JSONDecoder().decode(ConnectRequest.self, from: request.body) else {
+            return Self.error(400, "连接信息无效")
+        }
+        let name = body.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 80 else { return Self.error(400, "设备名称无效") }
+        let requestedID = body.deviceID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requested = requestedID.flatMap(UUID.init(uuidString:))
+        let result: (device: LANServerDevice, token: String) = lock.withLock {
+            let id = requested?.uuidString ?? UUID().uuidString
+            let device = LANServerDevice(id: id, name: name, pairedAt: now)
+            let token = LANServerRandom.token()
+            devices[id] = (device, Self.tokenHash(token))
+            persistLocked()
+            return (device, token)
+        }
+        return Self.json(200, PairResponse(device: result.device, token: result.token))
     }
 
     private func pollPairing(_ request: LANServerRequest, now: Date) -> LANServerResponse {
@@ -603,7 +717,26 @@ final class LANServerRequestHandler: @unchecked Sendable {
         guard let file = mediaURL(for: media), let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
             return Self.error(404, "视频不可用")
         }
-        let total = Int64(size)
+        return fileResponse(file, request: request, size: Int64(size))
+    }
+
+    private func streamPrepared(mediaID: String, request: LANServerRequest) async -> LANServerResponse {
+        guard let media = mediaIndex()[mediaID] else { return Self.error(404, "视频不存在") }
+        guard let source = mediaURL(for: media) else { return Self.error(404, "视频不可用") }
+        let prepared: URL
+        do {
+            prepared = try await mediaPreparer.prepare(source, mediaID: mediaID)
+        } catch {
+            return Self.error(422, "这个视频暂时无法转换播放：\(error.localizedDescription)")
+        }
+        guard let size = try? prepared.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+            return Self.error(404, "视频不可用")
+        }
+        return fileResponse(prepared, request: request, size: Int64(size))
+    }
+
+    private func fileResponse(_ file: URL, request: LANServerRequest, size: Int64) -> LANServerResponse {
+        let total = size
         var range: (offset: Int64, length: Int64, end: Int64)?
         if let value = request.headers["range"] {
             guard let parsed = Self.parseRange(value, size: total) else {
@@ -627,6 +760,14 @@ final class LANServerRequestHandler: @unchecked Sendable {
         }
         guard request.method == "GET" else { return Self.error(405, "不支持此请求") }
         return LANServerResponse(status: status, headers: headers, fileURL: file, fileOffset: offset, fileLength: length)
+    }
+
+    private static func streamMediaID(from request: LANServerRequest) -> String? {
+        guard let path = decodedPath(request.path) else { return nil }
+        let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard components.count == 4, components[0] == "v1", components[1] == "media",
+              components[3] == "stream" else { return nil }
+        return components[2]
     }
 
     private func mediaURL(for media: LANServerMedia) -> URL? {
@@ -706,6 +847,24 @@ final class LANServerRequestHandler: @unchecked Sendable {
         }
     }
 
+    private func libraryResponse() -> LANServerResponse {
+        let (revision, snapshot) = lock.withLock { (libraryRevision, librarySnapshot) }
+        return Self.json(200, LibrarySyncResponse(revision: revision, snapshot: snapshot))
+    }
+
+    private func updateLibrary(_ request: LANServerRequest) -> LANServerResponse {
+        guard request.body.count <= 4 * 1_024 * 1_024,
+              let incoming = try? JSONDecoder.lanServer.decode(
+                LibrarySyncSnapshot.self,
+                from: request.body
+              ) else {
+            return Self.error(400, "同步数据无效")
+        }
+        let merged = mergeLibrary(incoming)
+        let revision = lock.withLock { libraryRevision }
+        return Self.json(200, LibrarySyncResponse(revision: revision, snapshot: merged))
+    }
+
     private func isInsideAllowedRoot(_ url: URL, roots: [URL]) -> Bool {
         let path = url.standardizedFileURL.path
         return roots.contains { root in
@@ -720,7 +879,9 @@ final class LANServerRequestHandler: @unchecked Sendable {
             devices: devices.values
                 .map { LANServerStore.StoredDevice(device: $0.device, tokenHash: $0.tokenHash) }
                 .sorted { $0.device.id < $1.device.id },
-            progress: progress.values.sorted { $0.mediaID < $1.mediaID }
+            progress: progress.values.sorted { $0.mediaID < $1.mediaID },
+            librarySnapshot: librarySnapshot,
+            libraryRevision: libraryRevision
         )
         _ = store.save(state)
     }
@@ -793,6 +954,28 @@ private enum LANServerRandom {
     }
 }
 
+private actor LANMediaPreparer {
+    private var inFlight: [String: Task<URL, Error>] = [:]
+
+    func prepare(_ source: URL, mediaID: String) async throws -> URL {
+        if let running = inFlight[mediaID] {
+            return try await running.value
+        }
+        let task = Task {
+            try await LocalRemux.prepareCached(source, mediaID: mediaID)
+        }
+        inFlight[mediaID] = task
+        do {
+            let result = try await task.value
+            inFlight.removeValue(forKey: mediaID)
+            return result
+        } catch {
+            inFlight.removeValue(forKey: mediaID)
+            throw error
+        }
+    }
+}
+
 private func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
     let left = Array(lhs.utf8), right = Array(rhs.utf8)
     guard left.count == right.count else { return false }
@@ -804,6 +987,11 @@ private func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
 private struct PairRequest: Decodable {
     let code: String
     let deviceName: String
+}
+
+private struct ConnectRequest: Decodable {
+    let deviceName: String
+    let deviceID: String?
 }
 
 private struct PendingPairing {
@@ -842,6 +1030,7 @@ private struct InfoResponse: Encodable {
     let name: String
     let protocolVersion: Int
     let requiresPairing: Bool
+    let directConnect: Bool
 }
 
 private struct MediaListResponse: Encodable {
@@ -858,6 +1047,11 @@ private struct ProgressUpdate: Decodable {
     let duration: Double
     let completed: Bool
     let baseRevision: Int?
+}
+
+private struct LibrarySyncResponse: Encodable {
+    let revision: Int
+    let snapshot: LibrarySyncSnapshot
 }
 
 private struct ErrorResponse: Encodable {
@@ -877,6 +1071,14 @@ private extension JSONEncoder {
     }
 }
 
+private extension JSONDecoder {
+    static var lanServer: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}
+
 private extension NSLock {
     func withLock<Result>(_ body: () throws -> Result) rethrows -> Result {
         lock()
@@ -892,7 +1094,10 @@ final class LANServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Guoguo.LANServer", qos: .userInitiated)
     private var listener: NWListener?
     private var listenerPort: UInt16?
+    private var listenerError: String?
+    private var readyWaiters: [(UUID, CheckedContinuation<UInt16, Error>)] = []
     private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var connectionDevices: [ObjectIdentifier: String] = [:]
     private var buffered: [ObjectIdentifier: Data] = [:]
     private var fileHandles: [ObjectIdentifier: FileHandle] = [:]
 
@@ -920,10 +1125,19 @@ final class LANServer: @unchecked Sendable {
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 switch state {
                 case .ready:
-                    self?.listenerPort = listener?.port?.rawValue
-                case .failed:
+                    guard let self, let port = listener?.port?.rawValue else { return }
+                    self.listenerPort = port
+                    self.listenerError = nil
+                    self.resumeReadyWaiters(.success(port))
+                case let .waiting(error):
+                    self?.listenerError = error.localizedDescription
+                case let .failed(error):
                     self?.listenerPort = nil
+                    self?.listenerError = error.localizedDescription
                     listener?.cancel()
+                    self?.resumeReadyWaiters(
+                        .failure(LANServerStartError.unavailable(error.localizedDescription))
+                    )
                 default:
                     break
                 }
@@ -933,16 +1147,52 @@ final class LANServer: @unchecked Sendable {
         }
     }
 
+    func waitUntilReady(timeout: TimeInterval = 15) async throws -> UInt16 {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(throwing: LANServerStartError.stopped)
+                    return
+                }
+                if let port = self.listenerPort {
+                    continuation.resume(returning: port)
+                    return
+                }
+                let id = UUID()
+                self.readyWaiters.append((id, continuation))
+                self.queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    guard let self,
+                          let index = self.readyWaiters.firstIndex(where: { $0.0 == id }) else { return }
+                    let waiter = self.readyWaiters.remove(at: index)
+                    let message = self.listenerError
+                        ?? "无法启动局域网共享，请检查本地网络权限、防火墙或网络设置。"
+                    waiter.1.resume(throwing: LANServerStartError.unavailable(message))
+                }
+            }
+        }
+    }
+
     func stop() {
         queue.sync {
             listener?.cancel()
             listener = nil
             listenerPort = nil
+            listenerError = nil
+            resumeReadyWaiters(.failure(LANServerStartError.stopped))
             connections.values.forEach { $0.cancel() }
             connections.removeAll()
+            connectionDevices.removeAll()
             buffered.removeAll()
             fileHandles.values.forEach { try? $0.close() }
             fileHandles.removeAll()
+        }
+    }
+
+    private func resumeReadyWaiters(_ result: Result<UInt16, Error>) {
+        let waiters = readyWaiters
+        readyWaiters.removeAll()
+        for waiter in waiters {
+            waiter.1.resume(with: result)
         }
     }
 
@@ -973,8 +1223,14 @@ final class LANServer: @unchecked Sendable {
             guard let self, let connection else { return }
             if let data { self.buffered[ObjectIdentifier(connection), default: Data()].append(data) }
             if let request = self.takeRequest(for: connection) {
-                let response = self.handler.handle(request)
-                self.send(response, on: connection)
+                Task { [weak self, weak connection] in
+                    guard let self else { return }
+                    let response = await self.handler.handleAsync(request)
+                    self.queue.async { [weak self, weak connection] in
+                        guard let self, let connection else { return }
+                        self.send(response, on: connection)
+                    }
+                }
             } else if isComplete || error != nil {
                 self.close(connection)
             } else if (self.buffered[ObjectIdentifier(connection)]?.count ?? 0) > 1_000_000 {
@@ -1018,6 +1274,9 @@ final class LANServer: @unchecked Sendable {
     }
 
     private func send(_ response: LANServerResponse, on connection: NWConnection) {
+        if let deviceID = response.deviceID {
+            connectionDevices[ObjectIdentifier(connection)] = deviceID
+        }
         let reason = HTTPReason.phrase(for: response.status)
         var headers = response.headers
         headers["Connection"] = "close"
@@ -1058,9 +1317,19 @@ final class LANServer: @unchecked Sendable {
     private func close(_ connection: NWConnection) {
         let key = ObjectIdentifier(connection)
         connections.removeValue(forKey: key)
+        connectionDevices.removeValue(forKey: key)
         buffered.removeValue(forKey: key)
         try? fileHandles.removeValue(forKey: key)?.close()
         connection.cancel()
+    }
+
+    func disconnect(deviceID: String) {
+        queue.async {
+            let keys = self.connections.keys.filter { self.connectionDevices[$0] == deviceID }
+            for key in keys {
+                if let connection = self.connections[key] { self.close(connection) }
+            }
+        }
     }
 
     static func isLocal(_ endpoint: NWEndpoint) -> Bool {
@@ -1115,6 +1384,7 @@ private enum HTTPReason {
         case 409: "Conflict"
         case 410: "Gone"
         case 416: "Range Not Satisfiable"
+        case 422: "Unprocessable Content"
         case 429: "Too Many Requests"
         default: "Error"
         }
