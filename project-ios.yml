@@ -1,0 +1,55 @@
+name: GuoguoIOS
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+packages:
+  Openhongguo:
+    path: .build/ios/openhongguo/bindings/mobile/ios
+targetTemplates:
+  Playback:
+    platform: iOS
+    sources:
+      - Sources/Shared
+      - Sources/GuoguoIOS
+      - Sources/GuoguoMediaC/GuoguoMediaC.c
+      - Resources/Emoji.json
+      - Resources/Unicode-LICENSE.txt
+    dependencies:
+      - package: Openhongguo
+        product: Openhongguo
+      - sdk: CoreFoundation.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/GuoguoMediaC/include/GuoguoMediaC.h
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/Sources/GuoguoMediaC/include
+          - $(SRCROOT)/.build/ios/ffmpeg/$(PLATFORM_NAME)/include
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/.build/ios/ffmpeg/$(PLATFORM_NAME)/lib
+        OTHER_LDFLAGS: $(inherited) -lavformat -lavcodec -lavutil
+        TARGETED_DEVICE_FAMILY: "1"
+targets:
+  GuoguoPlaybackTests:
+    templates: [Playback]
+    type: bundle.unit-test
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.guoguo.playback.tests
+    sources:
+      - Tests/PlaybackTests
+schemes:
+  GuoguoPlaybackTests:
+    build:
+      targets:
+        GuoguoPlaybackTests: all
+    test:
+      targets:
+        - GuoguoPlaybackTests

@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import Openhongguo
 import OSLog
 
@@ -64,7 +64,7 @@ enum Diagnostics {
             .replacingOccurrences(of: #"(?i)\b([\w-]*token|password|content[_-]?key|decryption[_-]?key|signature)[\"']?\s*[:=]\s*[\"']?[^\s,;\"']+"#, with: "$1=[redacted]", options: .regularExpression)
     }
 
-    private static func file(_ index: Int) -> URL {
+    static func file(_ index: Int) -> URL {
         directory.appending(path: index == 0 ? "Guoguo.jsonl" : "Guoguo.\(index).jsonl")
     }
 
@@ -91,9 +91,4 @@ enum Diagnostics {
     }
 
     static func flush() { queue.sync {} }
-
-    @MainActor static func reveal() {
-        flush()
-        NSWorkspace.shared.activateFileViewerSelecting([file(0)])
-    }
 }

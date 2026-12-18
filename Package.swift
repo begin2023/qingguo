@@ -13,7 +13,13 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "HongguoMac",
-            dependencies: [.product(name: "Openhongguo", package: "openhongguo")]
+            dependencies: [.product(name: "Openhongguo", package: "openhongguo")],
+            path: "Sources",
+            exclude: ["GuoguoIOS", "GuoguoMediaC"]
+        ),
+        .testTarget(
+            name: "PlaybackTests",
+            dependencies: ["HongguoMac", .product(name: "Openhongguo", package: "openhongguo")]
         )
     ]
 )

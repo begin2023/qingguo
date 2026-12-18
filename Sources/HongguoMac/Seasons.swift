@@ -1,10 +1,6 @@
 import Openhongguo
 import SwiftUI
 
-extension Album {
-    var libraryID: String { id.isEmpty ? seasons.first?.seriesId ?? title : id }
-}
-
 private extension Season {
     var drama: Drama { Drama(id: seriesId, title: title, cover: coverUrl, count: episodeCount) }
     var playable: Bool { episodeCount > 0 && !seriesId.isEmpty }

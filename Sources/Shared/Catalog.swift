@@ -1,5 +1,10 @@
-import SwiftUI
+import Foundation
+import Observation
 import Openhongguo
+
+extension Album {
+    var libraryID: String { id.isEmpty ? seasons.first?.seriesId ?? title : id }
+}
 
 struct Drama: Identifiable, Codable, Equatable {
     let id: String
@@ -77,23 +82,26 @@ final class Library {
     var history: [ProgressRecord] = []
     private(set) var follows: [Album] = []
 
-    init(client: OpenhongguoClient) {
+    private let defaults: UserDefaults
+
+    init(client: OpenhongguoClient, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.client = client
-        if let data = UserDefaults.standard.data(forKey: "followedAlbums") {
+        if let data = defaults.data(forKey: "followedAlbums") {
             do { follows = try JSONDecoder().decode([Album].self, from: data) }
             catch {
                 backup(data, forKey: "followedAlbums")
                 Diagnostics.record("albums.decode.failed", error: error)
             }
         }
-        if let data = UserDefaults.standard.data(forKey: "favorites") {
+        if let data = defaults.data(forKey: "favorites") {
             do { favorites = try JSONDecoder().decode([Drama].self, from: data) }
             catch {
                 backup(data, forKey: "favorites")
                 Diagnostics.record("favorites.decode.failed", error: error)
             }
         }
-        if let data = UserDefaults.standard.data(forKey: "history") {
+        if let data = defaults.data(forKey: "history") {
             do { history = try JSONDecoder().decode([ProgressRecord].self, from: data) }
             catch {
                 backup(data, forKey: "history")
@@ -104,8 +112,8 @@ final class Library {
 
     private func backup(_ data: Data, forKey key: String) {
         let recoveryKey = key + ".recovery"
-        if UserDefaults.standard.data(forKey: recoveryKey) == nil {
-            UserDefaults.standard.set(data, forKey: recoveryKey)
+        if defaults.data(forKey: recoveryKey) == nil {
+            defaults.set(data, forKey: recoveryKey)
         }
     }
 
@@ -118,7 +126,7 @@ final class Library {
             else { updated.remove(at: index) }
         } else if enabled { updated.insert(album, at: 0) }
         do {
-            UserDefaults.standard.set(try JSONEncoder().encode(updated), forKey: "followedAlbums")
+            defaults.set(try JSONEncoder().encode(updated), forKey: "followedAlbums")
             follows = updated
         } catch { Diagnostics.record("albums.save.failed", error: error) }
     }
@@ -126,7 +134,7 @@ final class Library {
     func toggle(_ drama: Drama) {
         if isSaved(drama) { favorites.removeAll { $0.id == drama.id } }
         else { favorites.insert(drama, at: 0) }
-        do { UserDefaults.standard.set(try JSONEncoder().encode(favorites), forKey: "favorites") }
+        do { defaults.set(try JSONEncoder().encode(favorites), forKey: "favorites") }
         catch { Diagnostics.record("favorites.save.failed", error: error) }
     }
 
@@ -203,7 +211,7 @@ final class Library {
     }
 
     func saveHistory() {
-        do { UserDefaults.standard.set(try JSONEncoder().encode(history), forKey: "history") }
+        do { defaults.set(try JSONEncoder().encode(history), forKey: "history") }
         catch { Diagnostics.record("history.save.failed", error: error) }
     }
 }
