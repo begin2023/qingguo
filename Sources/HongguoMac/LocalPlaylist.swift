@@ -20,7 +20,7 @@ enum LocalSortOrder: String, CaseIterable, Identifiable {
 final class LocalPlaylist {
     nonisolated static let videoTypes: [UTType] = {
         let types: [UTType]
-        if #available(macOS 27, *) {
+        if #available(macOS 27, iOS 26, *) {
             types = AVURLAsset.audiovisualContentTypes
         } else {
             types = AVURLAsset.audiovisualTypes().compactMap { UTType($0.rawValue) }
@@ -56,19 +56,20 @@ final class LocalPlaylist {
         return files.firstIndex { $0.url.path == lastPlayedPath }
     }
 
-    init(store: LocalPlaybackStore = LocalPlaybackStore()) {
+    init(store: LocalPlaybackStore = LocalPlaybackStore(), restorePaths: Bool = true) {
         let state = store.load()
         self.store = store
         self.state = state
         lastPlayedPath = state.lastPlayedPath ?? state.playlist?.lastPlayedPath
-        if let snapshot = state.playlist {
+        // iOS restores security-scoped bookmarks before it can read the files.
+        if restorePaths, let snapshot = state.playlist {
             restoreTask = Task { [weak self] in
                 await self?.restore(snapshot)
             }
         }
     }
 
-    func open(files: [URL] = [], folder: URL? = nil) {
+    func open(files: [URL] = [], folder: URL? = nil, restoring: Bool = false) {
         let folder = folder?.resolvingSymlinksInPath().standardizedFileURL
         restoreTask?.cancel()
         restoreTask = nil
@@ -85,10 +86,10 @@ final class LocalPlaylist {
         if let folder {
             self.files = []
             current = nil
-            lastPlayedPath = nil
+            if !restoring { lastPlayedPath = nil }
             persistIndex()
             persistPlayback()
-            scan(folder)
+            scan(folder, restoring: restoring)
             return
         }
 
@@ -99,8 +100,13 @@ final class LocalPlaylist {
             return LocalVideo(url: url, identity: identity)
         }.sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
         self.files = direct
-        lastPlayedPath = direct.first?.url.path
-        current = direct.indices.first
+        if restoring {
+            current = nil
+            restoreLastPlayedPath()
+        } else {
+            lastPlayedPath = direct.first?.url.path
+            current = direct.indices.first
+        }
         persistIndex()
         persistPlayback()
     }
@@ -250,7 +256,15 @@ final class LocalPlaylist {
         scanToken = nil
     }
 
-    private func scan(_ folder: URL) {
+    // The picker and directory enumerator may spell the same file using
+    // /var and /private/var. Match the same identity used by progress(for:).
+    private func restoreLastPlayedPath() {
+        guard let lastPlayedPath else { return }
+        let id = URL(filePath: lastPlayedPath).standardizedFileURL.path
+        self.lastPlayedPath = files.first { $0.id == id }?.url.path
+    }
+
+    private func scan(_ folder: URL, restoring: Bool = false) {
         loading?.cancel()
         let token = UUID()
         let session = session
@@ -274,7 +288,10 @@ final class LocalPlaylist {
                 } else {
                     current = nil
                 }
-                if let lastPlayedPath, !result.files.contains(where: { $0.url.path == lastPlayedPath }) {
+                if restoring {
+                    restoreLastPlayedPath()
+                    persistPlayback()
+                } else if let lastPlayedPath, !result.files.contains(where: { $0.url.path == lastPlayedPath }) {
                     self.lastPlayedPath = nil
                     persistPlayback()
                 }

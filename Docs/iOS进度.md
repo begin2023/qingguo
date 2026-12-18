@@ -4,7 +4,7 @@
 
 ## 2026-12-18　第一阶段，播放核心
 
-分支为 `codex/ios-playback`，从 `c33c523` 开始。当前是 iOS 播放测试工程，不能当作手机 App 安装。最低部署版本暂定 iOS 18，沿用现有下载器使用的 Synchronization.Mutex。iOS 工程使用 Swift 6，仅编译 arm64，覆盖 iPhone 和 Apple Silicon 模拟器。
+分支为 `codex/ios-playback`，从 `c33c523` 开始。第一阶段先完成了播放测试工程，第二阶段加入了独立应用。最低部署版本暂定 iOS 18，沿用现有下载器使用的 Synchronization.Mutex。iOS 工程使用 Swift 6，仅编译 arm64，覆盖 iPhone 和 Apple Silicon 模拟器。
 
 - `Sources/Shared` 同时给 SwiftPM 的 Mac 目标和 Xcode 的手机目标使用。包括榜单和搜索、收藏、追更、历史、续看、选流、下载、预加载、倍速、缓存设置、弹幕文字转换和日志。两端的数据各自保存在设备上，尚未同步。
 - `Sources/GuoguoMediaC` 共用同一份 MP4 处理代码。Mac 保留 PlayerHelper 子进程。手机在应用内同步调用 C 库，通过回调检查任务取消，用单文件写入限额保护磁盘。不能在 App 进程中设置全局文件大小限制。
@@ -18,23 +18,27 @@
 - `bash Scripts/test-playback-probe.sh` 需要网络，使用手机端的 Swift 播放逻辑与进程内 C 适配器，在 Mac 上静音试播热播榜首部作品。首次验证首帧为 1280×720，AVPlayer 时间超过 1 秒，暂停、保存进度、退出和清理临时视频通过。此项无法代替手机验证。
 - `bash Scripts/prepare-ios-sdk.sh --prepare-only` 和 Go 绑定的 3 项测试通过。已安装 Go 1.27.5 和 XcodeGen 2.49.1，生成工程成功。Mac Release 通过 `bash build.sh` 安装，签名校验通过。
 
-### 接力步骤
+## 2026-12-19　第二阶段，iPhone 应用已在模拟器播放
 
-1. 确认 Xcode 首次设置和 iOS SDK。执行 `bash build-ios.sh`，检查两种平台的 build-for-testing 结果。单平台参数为 `iphoneos` 或 `iphonesimulator`。依赖为完整 Xcode、Go 1.26+、XcodeGen。新检出先运行 `swift package resolve --force-resolved-versions`。
-2. 安装对应模拟器运行时后，运行下方命令。若机型不可用，先用 `xcrun simctl list devices available` 确认名称。模拟器测试不能代替真机上的签名、蜂窝网络、后台和硬件解码验证。
-3. 在 `project-ios.yml` 加入 application 目标并复用 Playback 模板，单独添加 SwiftUI 入口、图标、启动页及第三方许可文件。先做榜单到真实播放的完整路径，检查网络地址是否符合 iOS 传输要求。真机和模拟器跑通后再推进下列功能。
-4. 每次更新本文件记录已经实测的范围和首个未过的检查。按根目录 AGENTS.md 交付，Mac 端已有独立未提交的 WatchView、LocalWatchView、VideoControls 修改，继续开发时先核实归属。
+**当前已按用户要求暂停，等用户明确要求继续再启动模拟器。** 之前的提交为 `22b1c38`（共享播放核心）和 `b26771a`（Mac 浅色图标、播放防息屏、误标 MP4 的 MKV 自动重封装）。Mac 端已实际播放用户指定的 4K 原片。用户自行观察息屏问题，不做计时验证。自动重封装目前仅在 Mac 上可用。
+
+- Xcode 27.3、iOS 27.3 运行时和 iPhone 17 Pro Max 模拟器已就绪。新增 `Sources/PhoneApp`、浅色图标、`Guoguo` 应用与 UI 测试，最低 iOS 18。精选、搜索、五个榜单、收藏、系列、历史与播放设置已接入。播放器支持选集、上下滑动、倍速、清晰度、预载、自动连播、弹幕、进度和后台暂停。
+- 本地页支持系统文件及文件夹选择、书签恢复、递归扫描、搜索排序、缩略图、连播和续看。Mac 端仍默认按原路径恢复。手机端文件授权及播放仍待实测。
+- Mac 的 `swift test` 和 17 Pro Max 模拟器的 `GuoguoPlaybackTests` 各通过 7 项。首轮两项 UI 测试通过，实际查看了精选封面、播放画面、暂停、84 集选集面板、横竖屏、历史、设置和本地空状态，切换新剧榜时截图仍为封面占位。
+- 首轮日志发现翻页时加载指示器被替换导致任务反复取消。已保留同一视图并按滚动可见性加载。增加搜索、滚动与收藏交互测试后已编译，iPhone 17e 窄屏复测按用户要求中止。新逻辑尚未复验。未生成真机 IPA，未连接实体设备，未签名安装或配置自动续签。
+- 本次不提交工作区原有的 `WatchView.swift`、`LocalWatchView.swift`、`VideoControls.swift` 独立修改。不要提交个人账号、签名、日志、设备标识或构建产物。
+
+### 下次从这里接续
+
+1. 每次只运行一台模拟器，复测翻页与搜索，查看日志中是否仍密集出现 `catalog.cancelled`，确认下一页实际出现。补查窄屏、收藏、系列、历史清空撤销、选集切换和失败重试。UI 测试会联网并写入模拟器的历史，调试播放使用 `-GuoguoMuted`。
+2. 验证文件选择器跨启动授权、本地列表连播和 iCloud 文件。测试结束后用 `xcrun simctl shutdown` 加对应模拟器 ID 关闭。
+3. 执行 `bash build-ios.sh iphoneos`，校验 `dist/Guoguo-unsigned.ipa` 的结构及架构。未签名的包不能直接安装。连上用户的真机后再验证签名、覆盖升级保留数据和自动刷新。Mac 与 iPhone 的收藏和观看进度目前各自保存。
 
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-bash build-ios.sh
+bash build-ios.sh iphonesimulator
 xcodebuild -project GuoguoIOS.xcodeproj -scheme GuoguoPlaybackTests \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' test
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' -parallel-testing-enabled NO test
+xcodebuild -project GuoguoIOS.xcodeproj -scheme Guoguo \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro Max' -parallel-testing-enabled NO test
 ```
-
-### 后续验收清单
-
-- [ ] 首页、五个榜单、搜索、分页、收藏、系列、历史、清空撤销和设置，覆盖窄屏、空状态、满列表和错误重试。
-- [ ] 竖屏与横屏、灵动岛和底部安全区域、播放手势、0.5–4 倍速、清晰度、选集、连播、预载、弹幕、暂停和恢复。快速切集、缓存不足和断网不得留下过期画面或临时文件。
-- [ ] 通过系统文件选择器授权文件和目录，验证权限恢复、递归扫描、封面缓存、搜索排序、列表连播和本地进度。不能直接沿用 Mac 的绝对路径恢复机制。
-- [ ] 签名安装、无线刷新、过期恢复和覆盖更新后保留收藏与进度。避免提交 Apple 账号、设备标识、签名材料和任何运行日志。

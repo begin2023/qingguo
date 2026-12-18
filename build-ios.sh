@@ -1,5 +1,5 @@
 #!/bin/bash
-# iPhone 播放核心的无签名编译检查，可在没有手机和 Apple 账号的 Mac 上运行。
+# 构建 iOS 模拟器应用和未签名的真机 IPA，不需要连接设备。
 set -euo pipefail
 cd "$(dirname "$0")"
 platform=${1:-both}
@@ -26,11 +26,24 @@ else
     set -- "$platform"
 fi
 for sdk in "$@"; do bash Scripts/prepare-ios-ffmpeg.sh "$sdk"; done
+cp ".build/ios/ffmpeg/$1/FFmpeg-LICENSE.txt" .build/ios/FFmpeg-LICENSE.txt
 xcodegen generate --spec project-ios.yml
 for sdk in "$@"; do
     destination='generic/platform=iOS'
     if [[ $sdk == iphonesimulator ]]; then destination+=' Simulator'; fi
-    xcodebuild -project GuoguoIOS.xcodeproj -scheme GuoguoPlaybackTests \
-        -configuration Debug -destination "$destination" -derivedDataPath "$PWD/.build/ios/DerivedData" \
-        ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build-for-testing
+    common=(-project GuoguoIOS.xcodeproj -destination "$destination" -derivedDataPath "$PWD/.build/ios/DerivedData" ARCHS=arm64)
+    xcodebuild "${common[@]}" -scheme GuoguoPlaybackTests -configuration Debug CODE_SIGNING_ALLOWED=NO build-for-testing
+    if [[ $sdk == iphonesimulator ]]; then
+        xcodebuild "${common[@]}" -scheme Guoguo -configuration Debug build
+    else
+        xcodebuild "${common[@]}" -scheme Guoguo -configuration Release CODE_SIGNING_ALLOWED=NO build
+        mkdir -p dist
+        stage=$(mktemp -d "$PWD/.build/ios/package.XXXXXX")
+        mkdir "$stage/Payload"
+        ditto .build/ios/DerivedData/Build/Products/Release-iphoneos/Guoguo.app "$stage/Payload/Guoguo.app"
+        ditto -c -k --keepParent --norsrc "$stage/Payload" "$stage/Guoguo.ipa"
+        mv "$stage/Guoguo.ipa" dist/Guoguo-unsigned.ipa
+        rm -rf "$stage"
+        echo '未签名安装包已生成，签名后才能安装到 iPhone。'
+    fi
 done

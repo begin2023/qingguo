@@ -15,7 +15,7 @@ let package = Package(
             name: "HongguoMac",
             dependencies: [.product(name: "Openhongguo", package: "openhongguo")],
             path: "Sources",
-            exclude: ["GuoguoIOS", "GuoguoMediaC"]
+            exclude: ["GuoguoIOS", "GuoguoMediaC", "PhoneApp"]
         ),
         .testTarget(
             name: "PlaybackTests",

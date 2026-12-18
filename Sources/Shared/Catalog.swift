@@ -163,8 +163,9 @@ final class Library {
         let existing = progress(drama)
         var completed = existing?.completedEpisodes ?? []
         completed.insert(episode)
-        let total = max(duration, existing?.duration ?? 0)
-        let position = total > 0 ? total : existing?.seconds ?? 0
+        let sameEpisode = existing?.episode == episode ? existing : nil
+        let total = duration.isFinite && duration > 0 ? duration : (sameEpisode?.duration ?? 0)
+        let position = total > 0 ? total : (sameEpisode?.seconds ?? 0)
         let updated = ProgressRecord(
             drama: drama, episode: episode, seconds: position, duration: total,
             completedEpisodes: completed, furthestEpisode: max(existing?.furthestEpisode ?? episode, episode)

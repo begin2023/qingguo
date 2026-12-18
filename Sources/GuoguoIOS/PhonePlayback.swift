@@ -111,9 +111,13 @@ final class PhonePlayback {
             ready = true
             if active && !paused { player.play() }
         } catch {
-            if id == request {
-                releaseMovie()
-                if !Task.isCancelled { Diagnostics.record("phone.play.failed", attempt: id, error: error) }
+            // A replaced task can still receive a network failure after the new
+            // episode has started. It no longer owns the player or error UI.
+            guard id == request else { throw CancellationError() }
+            stop()
+            try Task.checkCancellation()
+            if !(error is CancellationError) {
+                Diagnostics.record("phone.play.failed", attempt: id, error: error)
             }
             throw error
         }

@@ -54,6 +54,24 @@ struct PlaybackTests {
         #expect(old.updatedAt == .distantPast)
     }
 
+    @MainActor @Test func changingEpisodesDoesNotCarryDuration() throws {
+        let name = "PlaybackTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let library = Library(client: try .create(), defaults: defaults)
+        let drama = Drama(id: "progress", title: "A", cover: "", count: 3)
+        library.record(drama, episode: 1, seconds: 21, duration: 90)
+        library.markCompleted(drama, episode: 2, duration: 50)
+        #expect(library.progress(drama)?.duration == 50)
+        #expect(library.progress(drama)?.seconds == 50)
+        library.markCompleted(drama, episode: 2)
+        #expect(library.progress(drama)?.duration == 50)
+        library.markCompleted(drama, episode: 3)
+        #expect(library.progress(drama)?.duration == 0)
+        #expect(library.progress(drama)?.seconds == 0)
+        #expect(library.progress(drama)?.completedEpisodes == [2, 3])
+    }
+
     @MainActor @Test func personalLibrary() throws {
         let name = "PlaybackTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
