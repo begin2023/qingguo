@@ -14,14 +14,22 @@ final class WindowState {
     }
 
     func maximize() {
+        // A button or drag gesture may still be updating SwiftUI hit regions.
+        // Resize between display passes, not while AppKit is walking that graph.
+        DispatchQueue.main.async { [weak self] in self?.resizeWindow() }
+    }
+
+    private func resizeWindow() {
         guard let window, let area = window.screen?.visibleFrame, !fullscreen else { return }
         if window.frame == area {
-            window.setFrame(original ?? area.insetBy(dx: area.width * 0.1, dy: area.height * 0.1), display: true)
+            window.setFrame(original ?? area.insetBy(dx: area.width * 0.1, dy: area.height * 0.1), display: false)
         } else {
             original = window.frame
-            window.setFrame(area, display: true)
+            window.setFrame(area, display: false)
         }
         update()
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
     }
 
     func toggleFullscreen() { window?.toggleFullScreen(nil) }
@@ -43,7 +51,9 @@ struct WindowReader: NSViewRepresentable {
             }
             resized()
         }
-        @objc func resized() { state?.update() }
+        @objc func resized() {
+            DispatchQueue.main.async { [weak self] in self?.state?.update() }
+        }
     }
 
     func makeNSView(context: Context) -> Reader {

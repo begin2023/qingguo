@@ -467,11 +467,17 @@ struct NativeVideo: NSViewRepresentable {
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.controlsStyle = .none
-        view.player = player
+        attach(to: view)
         return view
     }
     func updateNSView(_ nsView: AVPlayerView, context: Context) {
-        if nsView.player !== player { nsView.player = player }
+        if nsView.player !== player { attach(to: nsView) }
         nsView.videoGravity = mode == .fit ? .resizeAspect : .resize
+    }
+
+    private func attach(to view: AVPlayerView) {
+        // macOS defaults to false. AVPlayer releases the assertion on pause or end.
+        player.preventsDisplaySleepDuringVideoPlayback = true
+        view.player = player
     }
 }

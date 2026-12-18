@@ -19,6 +19,9 @@ struct LocalWatchView: View {
     @ViewState private var preparing = false
     @ViewState private var failed = false
     @ViewState private var loadedFile: URL?
+    @ViewState private var loading: Task<Void, Never>?
+    @ViewState private var temporaryFile: URL?
+    @ViewState private var outOfSpace = false
     @ViewState private var sidebarQuery = ""
     @FocusState private var retryFocused: Bool
     @FocusState private var sidebarSearching: Bool
@@ -153,7 +156,7 @@ struct LocalWatchView: View {
             if failed {
                 VStack(spacing: 14) {
                     Text("无法播放这个视频").font(.title2.bold())
-                    Text("请检查文件是否可访问，以及系统是否支持该视频编码。").foregroundStyle(.secondary)
+                    Text(outOfSpace ? "临时空间不足，请清理磁盘后重试。" : "请检查文件是否可访问，以及系统是否支持该视频编码。").foregroundStyle(.secondary)
                     HStack {
                         Button("重试", action: play).keyboardShortcut(.defaultAction).focused($retryFocused)
                         if let next { Button("下一个视频", action: next) }
@@ -239,7 +242,24 @@ struct LocalWatchView: View {
         let target = file
         loadedFile = target
         if player.status == .failed { player = AVPlayer() }
-        player.replaceCurrentItem(with: AVPlayerItem(url: target))
+        outOfSpace = false
+        let id = attempt
+        loading = Task {
+            do {
+                let playable = try await LocalRemux.prepare(target, attempt: id)
+                guard !Task.isCancelled, id == attempt, loadedFile == target else {
+                    if playable != target { Media.remove(playable, attempt: id) }
+                    return
+                }
+                if playable != target { temporaryFile = playable }
+                player.replaceCurrentItem(with: AVPlayerItem(url: playable))
+            } catch {
+                guard !Task.isCancelled, id == attempt else { return }
+                outOfSpace = error as? PlayerError == .diskLimit
+                Diagnostics.record("local.open.failed", attempt: id, error: error)
+                fail()
+            }
+        }
     }
 
     private func fail() {
@@ -248,12 +268,16 @@ struct LocalWatchView: View {
     }
 
     private func stop() {
+        loading?.cancel()
+        loading = nil
         saveProgress()
         ready = false
         preparing = false
         player.pause()
         player.currentItem?.cancelPendingSeeks()
         player.replaceCurrentItem(with: nil)
+        if let temporaryFile { Media.remove(temporaryFile, attempt: attempt) }
+        temporaryFile = nil
         loadedFile = nil
     }
 
