@@ -43,6 +43,7 @@ final class LocalPlaylist {
     private(set) var skipped = false
     private(set) var lastPlayedPath: String?
     private(set) var session = UUID()
+    var progressDidChange: ((URL, LocalVideoProgress) -> Void)?
     var current: Int? {
         didSet {
             guard let current, files.indices.contains(current) else { return }
@@ -197,6 +198,16 @@ final class LocalPlaylist {
         state.progress[url.standardizedFileURL.path]
     }
 
+    func progressEntries() -> [(url: URL, progress: LocalVideoProgress)] {
+        state.progress.compactMap { path, saved in
+            let url = URL(filePath: path, directoryHint: .notDirectory)
+            guard let identity = LocalFileIdentity.read(url),
+                  identity.size == saved.size,
+                  abs(identity.modifiedAt - saved.modifiedAt) < 0.001 else { return nil }
+            return (url, saved)
+        }
+    }
+
     private func validatedProgress(for url: URL) -> LocalVideoProgress? {
         let key = url.standardizedFileURL.path
         guard let saved = state.progress[key], let identity = LocalFileIdentity.read(url) else { return nil }
@@ -225,15 +236,17 @@ final class LocalPlaylist {
             if completed || position >= total - 2 { isCompleted = true }
             else if position > 1 && position < total - 2 { isCompleted = false }
         }
-        state.progress[key] = LocalVideoProgress(
+        let updated = LocalVideoProgress(
             path: key, size: identity.size, modifiedAt: identity.modifiedAt,
             seconds: position, duration: total, completed: isCompleted, updatedAt: .now
         )
+        state.progress[key] = updated
         if state.progress.count > 500 {
             let keep = state.progress.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(500)
             state.progress = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
         }
         store.savePlayback(state)
+        progressDidChange?(url, updated)
     }
 
     private func persistIndex() {

@@ -9,6 +9,7 @@ struct LocalBrowser: View {
     let sortOrder: LocalSortOrder
     let onSortChange: (LocalSortOrder) -> Void
     let isActive: Bool
+    let lanShare: LANShareModel
     @ViewState private var confirmingClear = false
 
     private var displayedFiles: [LocalVideo] {
@@ -84,6 +85,7 @@ struct LocalBrowser: View {
                             }.help(completed ? "从头播放上次的视频" : "继续播放上次的视频")
                         }
                         openMenu
+                        LANShareButton(model: lanShare)
                         Button { confirmingClear = true } label: {
                             Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
                         }.help("清空播放列表")

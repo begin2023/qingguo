@@ -77,6 +77,8 @@ struct HongguoApp: App {
 struct Browser: View {
     @ViewState private var window = WindowState()
     @ViewState private var local = LocalPlaylist()
+    @ViewState private var lanShare = LANShareModel()
+    @ViewState private var lanCoordinator = LANShareCoordinator()
     @ViewState private var opener = OpenCoordinator.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(Library.self) private var library
@@ -107,7 +109,8 @@ struct Browser: View {
                                      query: query,
                                      sortOrder: localSortOrder,
                                      onSortChange: { localSort = $0.rawValue },
-                                     isActive: !watching)
+                                     isActive: !watching,
+                                     lanShare: lanShare)
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 22) {
@@ -152,6 +155,13 @@ struct Browser: View {
             return true
         } isTargeted: { dropTargeted = $0 }
         .onAppear { consumeOpenRequest() }
+        .onAppear {
+            lanCoordinator.bind(playlist: local)
+            lanShare.setBackend(lanCoordinator.backend())
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            lanCoordinator.stop()
+        }
         .onChange(of: opener.requestID) { consumeOpenRequest() }
         .onReceive(NotificationCenter.default.publisher(for: .chooseLocalFiles)) { _ in chooseLocal(folder: false) }
         .onReceive(NotificationCenter.default.publisher(for: .chooseLocalFolder)) { _ in chooseLocal(folder: true) }
@@ -206,7 +216,6 @@ struct Browser: View {
                     Image(systemName: "gearshape").font(.title3)
                     Text("设置").font(.system(size: 14, weight: .medium))
                     Spacer()
-                    Text("⌘ ,").font(.caption).foregroundStyle(.tertiary)
                 }.padding(14).contentShape(Rectangle())
             }.buttonStyle(HoverStyle()).help("外观、播放与缓存设置")
         }
@@ -235,11 +244,7 @@ struct Browser: View {
                         searching = false
                         refreshID = UUID()
                     }
-                if input.isEmpty && query.isEmpty {
-                    Button("⌘ F") { searching = true }.font(.caption)
-                        .foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 5))
-                } else {
+                if !input.isEmpty || !query.isEmpty {
                     Button(action: resetSearch) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.help("清空搜索")
                 }
             }

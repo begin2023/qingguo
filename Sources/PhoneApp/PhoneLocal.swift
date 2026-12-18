@@ -65,6 +65,7 @@ struct PhoneLocal: View {
     @State private var search = ""
     @State private var sort = LocalSortOrder.name
     @State private var playing: Queue?
+    @State private var showingMac = false
 
     var body: some View {
         NavigationStack {
@@ -79,6 +80,12 @@ struct PhoneLocal: View {
             }
             .navigationTitle("本地视频")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("来自 Mac", systemImage: "macbook.and.iphone") {
+                        showingMac = true
+                    }
+                    .accessibilityLabel("来自 Mac")
+                }
                 if access != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
@@ -123,6 +130,9 @@ struct PhoneLocal: View {
         .fullScreenCover(item: $playing) { queue in
             PhoneLocalPlayer(library: library, videos: queue.videos, first: queue.first)
         }
+        .fullScreenCover(isPresented: $showingMac) {
+            NavigationStack { PhoneLANView() }
+        }
     }
 
     private func open(_ selection: PhoneLocalAccess, restoring: Bool) {
@@ -158,6 +168,10 @@ struct PhoneLocal: View {
                 Button("选择视频", systemImage: "film") {
                     folderMode = false
                     importing = true
+                }
+                .buttonStyle(.bordered)
+                Button("来自 Mac", systemImage: "macbook.and.iphone") {
+                    showingMac = true
                 }
                 .buttonStyle(.bordered)
             }
