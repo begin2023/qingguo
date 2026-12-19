@@ -4,33 +4,69 @@ import Observation
 import SwiftUI
 
 struct PhoneLANView: View {
+    private enum DeleteAlert: Identifiable {
+        case confirm(LANRemoteMedia)
+        case error(String)
+
+        var id: String {
+            switch self {
+            case .confirm(let media): "confirm-\(media.id)"
+            case .error(let message): "error-\(message)"
+            }
+        }
+    }
+
     let client: LANPhoneClient
     @State private var playing: LANRemoteMedia?
+    @State private var deleteAlert: DeleteAlert?
+    @State private var deletingID: String?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                statusSection
-                if !client.servers.isEmpty && client.state != .connected {
-                    serverSection
+        List {
+            statusSection
+                .phoneLANListRow()
+            if !client.servers.isEmpty && client.state != .connected {
+                serverSection
+                    .phoneLANListRow()
+            }
+            switch client.state {
+            case .connecting:
+                connectingSection
+                    .phoneLANListRow()
+            case .connected:
+                libraryHeader
+                    .phoneLANListRow()
+                if client.media.isEmpty {
+                    emptyLibrary
+                        .phoneLANListRow()
+                } else {
+                    ForEach(client.media) { media in
+                        mediaRow(media)
+                    }
                 }
-                switch client.state {
-                case .connecting:
-                    connectingSection
-                case .connected:
-                    librarySection
-                case .unavailable(let message):
-                    unavailableSection(message)
-                case .idle, .searching:
-                    if client.servers.isEmpty { searchingSection }
-                }
-                if let message = client.message, client.state != .unavailable(message) {
-                    Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote).foregroundStyle(.orange)
-                        .padding(.horizontal, 4)
+            case .unavailable(let message):
+                unavailableSection(message)
+                    .phoneLANListRow()
+            case .idle, .searching:
+                if client.servers.isEmpty {
+                    searchingSection
+                        .phoneLANListRow()
                 }
             }
-            .padding(16)
+            if let message = client.message, client.state != .unavailable(message) {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote).foregroundStyle(.orange)
+                    .padding(.horizontal, 4)
+                    .phoneLANListRow()
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Color(.systemBackground))
+        .refreshable {
+            if client.state == .connected, deletingID == nil {
+                client.refresh()
+            }
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("来自 Mac")
@@ -45,6 +81,7 @@ struct PhoneLANView: View {
                     }
                 }
                 .accessibilityLabel("刷新局域网视频")
+                .disabled(deletingID != nil)
             }
         }
         .task {
@@ -61,6 +98,25 @@ struct PhoneLANView: View {
         }
         .fullScreenCover(item: $playing, onDismiss: { client.refresh() }) { media in
             LANRemotePlayer(client: client, videos: client.media, first: media)
+        }
+        .alert(item: $deleteAlert) { alert in
+            switch alert {
+            case .confirm(let media):
+                Alert(
+                    title: Text("永久删除这个视频？"),
+                    message: Text("“\(media.name)”将从 Mac 上彻底删除，不会进入废纸篓，删除后无法恢复。"),
+                    primaryButton: .destructive(Text("永久删除")) {
+                        delete(media)
+                    },
+                    secondaryButton: .cancel(Text("取消"))
+                )
+            case .error(let message):
+                Alert(
+                    title: Text("删除失败"),
+                    message: Text(message),
+                    dismissButton: .default(Text("知道了"))
+                )
+            }
         }
     }
 
@@ -112,7 +168,7 @@ struct PhoneLANView: View {
     private var statusDetail: String {
         switch client.state {
         case .connected:
-            "\(client.media.count) 个共享视频 · 仅限当前局域网"
+            "\(client.media.count) 个共享视频 · 左滑可永久删除 Mac 原文件"
         case .unavailable:
             "检查电脑是否唤醒、轻果是否打开并开启共享"
         default:
@@ -209,41 +265,73 @@ struct PhoneLANView: View {
         .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private var librarySection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("共享的视频").font(.headline)
-                Spacer()
-                if client.isDiscovering {
-                    ProgressView().controlSize(.small)
-                }
-            }
-            if client.media.isEmpty {
-                ContentUnavailableView(
-                    "Mac 上没有共享视频",
-                    systemImage: "folder.badge.questionmark",
-                    description: Text("请在 Mac 轻果的「局域网共享」中添加允许访问的文件夹或视频。")
-                )
-                .frame(maxWidth: .infinity, minHeight: 180)
-            } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(client.media) { media in
-                        Button { playing = media } label: {
-                            LANMediaRow(media: media, progress: client.progress(for: media.id))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("lanMediaRow")
-                    }
-                }
+    private var libraryHeader: some View {
+        HStack {
+            Text("共享的视频").font(.headline)
+            Spacer()
+            if client.isDiscovering {
+                ProgressView().controlSize(.small)
             }
         }
-        .refreshable { client.refresh() }
+    }
+
+    private var emptyLibrary: some View {
+        ContentUnavailableView(
+            "Mac 上没有共享视频",
+            systemImage: "folder.badge.questionmark",
+            description: Text("请在 Mac 轻果的「局域网共享」中添加允许访问的文件夹或视频。")
+        )
+        .frame(maxWidth: .infinity, minHeight: 180)
+    }
+
+    private func mediaRow(_ media: LANRemoteMedia) -> some View {
+        Button {
+            guard deletingID == nil else { return }
+            playing = media
+        } label: {
+            LANMediaRow(
+                media: media,
+                progress: client.progress(for: media.id),
+                isDeleting: deletingID == media.id
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("lanMediaRow")
+        .accessibilityHint("左滑可以永久删除 Mac 上的原文件")
+        .accessibilityValue(deletingID == media.id ? "正在删除" : "")
+        .disabled(deletingID == media.id)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                guard deletingID == nil else { return }
+                deleteAlert = .confirm(media)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            .tint(.red)
+            .disabled(deletingID != nil)
+            .accessibilityIdentifier("lanDeleteAction")
+        }
+        .phoneLANListRow()
+    }
+
+    private func delete(_ media: LANRemoteMedia) {
+        guard deletingID == nil else { return }
+        deleteAlert = nil
+        deletingID = media.id
+        Task { @MainActor in
+            let result = await client.deleteMedia(media)
+            deletingID = nil
+            if case .failure(let error) = result {
+                deleteAlert = .error(error.localizedDescription)
+            }
+        }
     }
 }
 
 private struct LANMediaRow: View {
     let media: LANRemoteMedia
     let progress: LANRemoteProgress?
+    let isDeleting: Bool
 
     var body: some View {
         HStack(spacing: 13) {
@@ -271,7 +359,14 @@ private struct LANMediaRow: View {
                 }
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            if isDeleting {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.coral)
+                    .accessibilityLabel("正在删除")
+            } else {
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
         }
         .padding(12)
         .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
@@ -285,6 +380,14 @@ private struct LANMediaRow: View {
     private func clock(_ seconds: Double) -> String {
         let value = max(0, Int(seconds))
         return String(format: "%02d:%02d", value / 60, value % 60)
+    }
+}
+
+private extension View {
+    func phoneLANListRow() -> some View {
+        listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
     }
 }
 

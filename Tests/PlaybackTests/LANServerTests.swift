@@ -40,6 +40,11 @@ struct LANServerTests {
         return LANServerRequest(method: method, target: path, headers: values, body: body)
     }
 
+    private func mediaItems(_ response: LANServerResponse) throws -> [[String: Any]] {
+        let object = try #require(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+        return try #require(object["items"] as? [[String: Any]])
+    }
+
     @Test func pairingIsOneTimeExpiringAndLimited() throws {
         let handler = LANServerRequestHandler(store: .memory)
         let now = Date(timeIntervalSince1970: 1_000)
@@ -216,6 +221,7 @@ struct LANServerTests {
         #expect(full.headers["Content-Length"] == "10")
         #expect(full.headers["Cache-Control"] == "no-store")
         #expect(full.fileOffset == 0 && full.fileLength == 10)
+        #expect(full.mediaID == id)
 
         let partial = handler.handle(auth(token, path: path, headers: ["Range": "bytes=2-5"]))
         #expect(partial.status == 206)
@@ -358,6 +364,52 @@ struct LANServerTests {
         #expect((response.1 as? HTTPURLResponse)?.statusCode == 206)
         #expect(response.0.count == 699_900)
         #expect(response.0 == payload.subdata(in: 100..<700_000))
+    }
+
+    @Test func deleteClosesAnActiveStreamForTheSameMedia() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = Data(repeating: 0x5a, count: 16 * 1_024 * 1_024)
+        try payload.write(to: root.appending(path: "long.mp4"))
+        let handler = LANServerRequestHandler(roots: [root], store: .memory)
+        let token = try pair(handler, code: handler.issuePairingCode())
+        let list = handler.handle(auth(token, path: "/v1/media"))
+        let id = try #require(try mediaItems(list).first?["id"] as? String)
+        let server = LANServer(handler: handler)
+        try server.start()
+        defer { server.stop() }
+        let port = try await server.waitUntilReady()
+        handler.setMediaDidDelete { [weak server] mediaID, _ in
+            server?.disconnect(mediaID: mediaID)
+        }
+
+        var streamRequest = URLRequest(
+            url: URL(string: "http://127.0.0.1:\(port)/v1/media/\(id)/stream")!
+        )
+        streamRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (bytes, response) = try await URLSession.shared.bytes(for: streamRequest)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+
+        var received = 0
+        var deletionStatus: Int?
+        do {
+            for try await _ in bytes {
+                received += 1
+                if deletionStatus == nil {
+                    var deleteRequest = URLRequest(
+                        url: URL(string: "http://127.0.0.1:\(port)/v1/media/\(id)")!
+                    )
+                    deleteRequest.httpMethod = "DELETE"
+                    deleteRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                    let (_, deleteResponse) = try await URLSession.shared.data(for: deleteRequest)
+                    deletionStatus = (deleteResponse as? HTTPURLResponse)?.statusCode
+                }
+            }
+        } catch {
+            #expect(deletionStatus == 204)
+        }
+        #expect(deletionStatus == 204)
+        #expect(received < payload.count)
     }
 
     @Test func persistedDevicesAndProgressSurviveRestartWithoutPlainTokens() throws {
@@ -563,6 +615,252 @@ struct LANServerTests {
         let restored = LANServerRequestHandler(store: store)
         #expect(restored.sharedMediaCount == 0)
         #expect(restored.progressRecords.isEmpty)
+    }
+
+    @Test func deleteRequiresHeaderCredentialAndRejectsInvalidPaths() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = root.appending(path: "clip.mp4")
+        try Data("0123456789".utf8).write(to: clip)
+        let handler = LANServerRequestHandler(roots: [root], store: .memory)
+        let token = try pair(handler, code: handler.issuePairingCode())
+        let list = handler.handle(auth(token, path: "/v1/media"))
+        let id = try #require(try mediaItems(list).first?["id"] as? String)
+        let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
+
+        let unauthenticated = handler.handle(LANServerRequest(
+            method: "DELETE", target: "/v1/media/\(id)"
+        ))
+        #expect(unauthenticated.status == 401)
+        let queryToken = handler.handle(LANServerRequest(
+            method: "DELETE", target: "/v1/media/\(id)?token=\(encoded)"
+        ))
+        #expect(queryToken.status == 401)
+        #expect(handler.handle(auth(
+            token, method: "DELETE", path: "/v1/media/../\(id)"
+        )).status == 400)
+        #expect(handler.handle(auth(
+            token, method: "DELETE", path: "/v1/media/not-a-media"
+        )).status == 404)
+        #expect(handler.handle(auth(
+            token, method: "POST", path: "/v1/media/\(id)"
+        )).status == 405)
+        #expect(FileManager.default.fileExists(atPath: clip.path))
+    }
+
+    @Test func asyncDeleteUsesHeaderCredentialOnly() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = root.appending(path: "async-delete.mp4")
+        try Data("0123456789".utf8).write(to: clip)
+        let handler = LANServerRequestHandler(roots: [root], store: .memory)
+        let token = try pair(handler, code: handler.issuePairingCode())
+        let list = handler.handle(auth(token, path: "/v1/media"))
+        let id = try #require(try mediaItems(list).first?["id"] as? String)
+        let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
+
+        let queryOnly = await handler.handleAsync(LANServerRequest(
+            method: "DELETE", target: "/v1/media/\(id)?token=\(encoded)"
+        ))
+        #expect(queryOnly.status == 401)
+        #expect(FileManager.default.fileExists(atPath: clip.path))
+
+        let deleted = await handler.handleAsync(auth(
+            token, method: "DELETE", path: "/v1/media/\(id)"
+        ))
+        #expect(deleted.status == 204)
+        #expect(deleted.deviceID == handler.pairedDevices.first?.id)
+        #expect(!FileManager.default.fileExists(atPath: clip.path))
+    }
+
+    @Test func deletePermanentlyRemovesStandaloneSharedFileAndCleansState() throws {
+        final class Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [(String, URL)] = []
+
+            func append(mediaID: String, url: URL) {
+                lock.withLock { values.append((mediaID, url)) }
+            }
+
+            var snapshot: [(String, URL)] {
+                lock.withLock { values }
+            }
+        }
+
+        let container = try temporaryRoot()
+        let storeDirectory = try temporaryRoot()
+        let clip = container.appending(path: "permanent-delete.mp4")
+        try Data("0123456789".utf8).write(to: clip)
+        defer {
+            try? FileManager.default.removeItem(at: container)
+            try? FileManager.default.removeItem(at: storeDirectory)
+        }
+        let store = LANServerStore(directory: storeDirectory)
+        let handler = LANServerRequestHandler(roots: [clip], store: store)
+        let recorder = Recorder()
+        handler.setMediaDidDelete { mediaID, url in
+            recorder.append(mediaID: mediaID, url: url)
+        }
+        let token = try pair(handler, code: handler.issuePairingCode())
+        let list = handler.handle(auth(token, path: "/v1/media"))
+        let id = try #require(try mediaItems(list).first?["id"] as? String)
+        let progress = try JSONSerialization.data(withJSONObject: [
+            "mediaID": id, "seconds": 4.0, "duration": 10.0,
+            "completed": false, "baseRevision": 0
+        ])
+        #expect(handler.handle(auth(
+            token, method: "POST", path: "/v1/progress", body: progress
+        )).status == 200)
+
+        let cacheFolder = Media.cache.appending(path: "LAN", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
+        let currentCache = cacheFolder.appending(path: "\(id)-v2.mp4")
+        let legacyCache = cacheFolder.appending(path: "\(id).mp4")
+        try Data("current".utf8).write(to: currentCache)
+        try Data("legacy".utf8).write(to: legacyCache)
+        defer {
+            try? FileManager.default.removeItem(at: currentCache)
+            try? FileManager.default.removeItem(at: legacyCache)
+        }
+
+        let deleted = handler.handle(auth(
+            token, method: "DELETE", path: "/v1/media/\(id)"
+        ))
+        #expect(deleted.status == 204)
+        #expect(deleted.deviceID == handler.pairedDevices.first?.id)
+        #expect(!FileManager.default.fileExists(atPath: clip.path))
+        #expect(handler.sharedMediaCount == 0)
+        #expect(handler.progressRecords.isEmpty)
+        #expect(handler.mediaURL(forMediaID: id) == nil)
+        #expect(!FileManager.default.fileExists(atPath: currentCache.path))
+        #expect(!FileManager.default.fileExists(atPath: legacyCache.path))
+        #expect(recorder.snapshot.count == 1)
+        #expect(recorder.snapshot.first?.0 == id)
+        #expect(recorder.snapshot.first?.1 == clip.resolvingSymlinksInPath().standardizedFileURL)
+        #expect(try mediaItems(handler.handle(auth(token, path: "/v1/media"))).isEmpty)
+        let progressList = try #require(
+            JSONSerialization.jsonObject(with: handler.handle(auth(token, path: "/v1/progress")).body)
+                as? [String: Any]
+        )
+        #expect((progressList["items"] as? [[String: Any]])?.isEmpty == true)
+
+        let restored = LANServerRequestHandler(store: store)
+        #expect(restored.sharedMediaCount == 0)
+        #expect(restored.progressRecords.isEmpty)
+        #expect(restored.handle(auth(token, path: "/v1/media")).status == 200)
+    }
+
+    @Test func deleteInsideFolderKeepsRootAndNeverTouchesSymlinkTarget() throws {
+        let root = try temporaryRoot()
+        let storeDirectory = try temporaryRoot()
+        let outside = root.deletingLastPathComponent()
+            .appending(path: "outside-\(UUID().uuidString).mp4")
+        let inside = root.appending(path: "inside.mp4")
+        let escape = root.appending(path: "escape.mp4")
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outside)
+            try? FileManager.default.removeItem(at: storeDirectory)
+        }
+        try Data("outside-secret".utf8).write(to: outside)
+        try Data("inside-video".utf8).write(to: inside)
+        try FileManager.default.createSymbolicLink(at: escape, withDestinationURL: outside)
+        let store = LANServerStore(directory: storeDirectory)
+        let handler = LANServerRequestHandler(roots: [root], store: store)
+        let token = try pair(handler, code: handler.issuePairingCode())
+        let list = handler.handle(auth(token, path: "/v1/media"))
+        let items = try mediaItems(list)
+        #expect(items.count == 1)
+        let id = try #require(items.first?["id"] as? String)
+
+        #expect(handler.handle(auth(
+            token, method: "DELETE", path: "/v1/media/\(id)"
+        )).status == 204)
+        #expect(!FileManager.default.fileExists(atPath: inside.path))
+        #expect(FileManager.default.fileExists(atPath: outside.path))
+        #expect(FileManager.default.fileExists(atPath: escape.path))
+        #expect(handler.sharedMediaCount == 0)
+
+        try Data("replacement".utf8).write(to: root.appending(path: "replacement.mp4"))
+        #expect(handler.sharedMediaCount == 1)
+        let restored = LANServerRequestHandler(store: store)
+        #expect(restored.sharedMediaCount == 1)
+    }
+
+    @MainActor
+    @Test func localPlaylistRemovesDeletedFilesSafely() throws {
+        let directory = try temporaryRoot()
+        let mediaDirectory = try temporaryRoot()
+        let first = mediaDirectory.appending(path: "a.mp4")
+        let second = mediaDirectory.appending(path: "b.mp4")
+        let third = mediaDirectory.appending(path: "c.mp4")
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: mediaDirectory)
+        }
+        for url in [first, second, third] {
+            try Data(url.lastPathComponent.utf8).write(to: url)
+        }
+        let store = LocalPlaybackStore(directory: directory)
+        let playlist = LocalPlaylist(store: store, restorePaths: false)
+        playlist.open(files: [first, second, third])
+        playlist.current = 2
+        playlist.record(third, seconds: 4, duration: 10)
+        playlist.record(first, seconds: 2, duration: 10)
+
+        try FileManager.default.removeItem(at: first)
+        playlist.removeDeletedFile(at: first.resolvingSymlinksInPath().standardizedFileURL)
+        #expect(playlist.files.map(\.url.path) == [second.path, third.path])
+        #expect(playlist.current == 1)
+        #expect(playlist.lastPlayedPath == third.path)
+        #expect(playlist.progress(for: first) == nil)
+        #expect(playlist.progress(for: third)?.seconds == 4)
+        let afterFirst = store.load()
+        #expect(afterFirst.playlist?.filePaths == [second.path, third.path])
+        #expect(afterFirst.progress[first.path] == nil)
+
+        try FileManager.default.removeItem(at: third)
+        playlist.removeDeletedFile(at: third.resolvingSymlinksInPath().standardizedFileURL)
+        #expect(playlist.files.map(\.url.path) == [second.path])
+        #expect(playlist.current == nil)
+        #expect(playlist.lastPlayedPath == nil)
+        #expect(playlist.progress(for: third) == nil)
+        let afterCurrent = store.load()
+        #expect(afterCurrent.playlist?.filePaths == [second.path])
+        #expect(afterCurrent.lastPlayedPath == nil)
+    }
+
+    @MainActor
+    @Test func shareModelDropsRootRemovedByPhoneFromSnapshot() async throws {
+        let root = try temporaryRoot()
+        let file = root.appending(path: "shared.mp4")
+        try Data("video".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "LANShareModelTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set([file.path], forKey: "lanShareRoots")
+        let backend = LANShareBackend(
+            start: { _ in LANShareSnapshot(isRunning: true, sharedMediaCount: 1) },
+            stop: {},
+            snapshot: { LANShareSnapshot(isRunning: true, sharedMediaCount: 0) },
+            rotatePairing: { LANShareSnapshot(isRunning: true, sharedMediaCount: 0) },
+            revoke: { _ in throw LANShareModel.BackendError.unavailable },
+            updateRoots: { _ in }
+        )
+        let model = LANShareModel(defaults: defaults, backend: backend)
+        #expect(model.sharedRoots.map(\.path) == [file.path])
+        model.setEnabled(true)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(model.isEnabled)
+
+        try FileManager.default.removeItem(at: file)
+        model.refreshPairing()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(model.sharedRoots.isEmpty)
+        #expect(defaults.stringArray(forKey: "lanShareRoots")?.isEmpty == true)
+        try await Task.sleep(for: .milliseconds(1_100))
+        #expect(!model.isEnabled)
     }
 }
 #endif

@@ -73,6 +73,14 @@ enum LocalRemux {
         return prepared
     }
 
+    static func removeCache(mediaID: String) {
+        let folder = Media.cache.appending(path: "LAN", directoryHint: .isDirectory)
+        let current = folder.appending(path: "\(mediaID)-\(cacheVersion).mp4")
+        let legacy = folder.appending(path: mediaID + ".mp4")
+        try? FileManager.default.removeItem(at: current)
+        try? FileManager.default.removeItem(at: legacy)
+    }
+
     static func remuxArguments(
         source: URL,
         output: URL,

@@ -86,6 +86,13 @@ final class LANShareCoordinator {
                     self?.applyRemoteProgress(mediaID: mediaID, progress: progress)
                 }
             }
+            handler.setMediaDidDelete { [weak self] mediaID, url in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.server.disconnect(mediaID: mediaID)
+                    self.playlist?.removeDeletedFile(at: url)
+                }
+            }
             playlist.progressDidChange = { [weak self] url, progress in
                 self?.pushLocalProgress(url: url, progress: progress)
             }

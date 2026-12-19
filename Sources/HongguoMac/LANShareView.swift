@@ -61,9 +61,9 @@ struct LANShareView: View {
             }
             if model.isEnabled {
                 Divider()
-                Label("无需配对码。手机打开「来自 Mac」后会直接连接；只有下面明确添加的内容可见。",
-                      systemImage: "sparkles")
-                    .font(.caption).foregroundStyle(.secondary)
+                Label("无需配对码。手机打开「来自 Mac」后会直接连接；只有下面明确添加的内容可见。手机连接后可左滑永久删除共享视频，原文件不会进入废纸篓。",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
                 if let message = model.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(.orange)
@@ -179,7 +179,7 @@ struct LANShareView: View {
 
     private var privacyNote: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("手机只能读取你在 Mac 上明确添加的视频，不能浏览其他目录，也不能修改、移动或删除原文件。断开后需要重新点一次「重试」才会再次连接。",
+            Label("手机只能看到你在 Mac 上明确添加的内容，不能浏览其他目录。连接后可永久删除这些共享视频：删除会直接移除 Mac 原文件，不进入废纸篓，也无法恢复。",
                   systemImage: "lock.shield")
             Label("共享期间可以关闭屏幕或锁定 Mac，轻果会保持网络服务并阻止自动睡眠。合盖或手动让 Mac 进入睡眠会断开连接。",
                   systemImage: "moon.zzz")

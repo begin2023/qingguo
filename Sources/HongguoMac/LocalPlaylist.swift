@@ -179,6 +179,12 @@ final class LocalPlaylist {
             && (left[.systemFileNumber] as? NSNumber) == (right[.systemFileNumber] as? NSNumber)
     }
 
+    private static func sameLocation(_ lhs: URL, _ rhs: URL) -> Bool {
+        if lhs.standardizedFileURL.path == rhs.standardizedFileURL.path { return true }
+        return lhs.resolvingSymlinksInPath().standardizedFileURL.path
+            == rhs.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
     func clear() {
         restoreTask?.cancel()
         restoreTask = nil
@@ -192,6 +198,47 @@ final class LocalPlaylist {
         state.playlist = nil
         store.savePlaylist(nil)
         persistPlayback()
+    }
+
+    func removeDeletedFile(at url: URL) {
+        let removed = files.indices.filter { Self.sameLocation(files[$0].url, url) }
+        let oldCurrent = current
+        if let oldCurrent, removed.contains(oldCurrent) {
+            current = nil
+        }
+        for index in removed.reversed() {
+            files.remove(at: index)
+        }
+        if let oldCurrent, !removed.contains(oldCurrent) {
+            let removedBefore = removed.filter { $0 < oldCurrent }.count
+            if removedBefore > 0 {
+                let adjusted = oldCurrent - removedBefore
+                current = files.indices.contains(adjusted) ? adjusted : nil
+            }
+        }
+        let progressKeys = state.progress.keys.filter {
+            Self.sameLocation(URL(filePath: $0), url)
+        }
+        for key in progressKeys {
+            state.progress.removeValue(forKey: key)
+        }
+        let currentPath = current.flatMap {
+            files.indices.contains($0) ? files[$0].url.path : nil
+        }
+        let lastPlayedChanged = lastPlayedPath.map {
+            Self.sameLocation(URL(filePath: $0), url)
+        } ?? false
+        if lastPlayedChanged {
+            lastPlayedPath = currentPath
+        }
+        guard !removed.isEmpty || !progressKeys.isEmpty || lastPlayedChanged else { return }
+        if !removed.isEmpty {
+            persistIndex()
+        }
+        persistPlayback()
+        if let folder, loading != nil {
+            scan(folder)
+        }
     }
 
     func progress(for url: URL) -> LocalVideoProgress? {

@@ -310,6 +310,36 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
         progress[mediaID]
     }
 
+    func deleteMedia(_ media: LANRemoteMedia) async -> Result<Void, LANClientError> {
+        guard let server = selectedServer, let token = activeToken else {
+            return .failure(.offline)
+        }
+        connectionTask?.cancel()
+        connectionTask = nil
+        do {
+            let response = try await request(
+                server,
+                path: mediaPath(for: media.id),
+                method: "DELETE",
+                token: token
+            )
+            if response.status == 200 || response.status == 204 {
+                self.media.removeAll { $0.id == media.id }
+                progress.removeValue(forKey: media.id)
+                return .success(())
+            }
+            if response.status == 401 {
+                clearCredential(for: server)
+                return .failure(.unauthorized)
+            }
+            return .failure(.server(serverMessage(response.data, fallback: "删除 Mac 上的视频失败。")))
+        } catch is CancellationError {
+            return .failure(.offline)
+        } catch {
+            return .failure(.offline)
+        }
+    }
+
     func saveProgress(mediaID: String, seconds: Double, duration: Double, completed: Bool) async -> Result<LANRemoteProgress, LANClientError> {
         guard let server = selectedServer, let token = activeToken else { return .failure(.offline) }
         let baseRevision = progress[mediaID]?.revision
@@ -612,5 +642,11 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
 
     private func serverMessage(_ data: Data, fallback: String) -> String {
         (try? JSONDecoder().decode(LANErrorResponse.self, from: data))?.error ?? fallback
+    }
+
+    private func mediaPath(for mediaID: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        let encoded = mediaID.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return "/v1/media/\(encoded)"
     }
 }

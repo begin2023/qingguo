@@ -57,16 +57,19 @@ struct LANServerResponse: Equatable, Sendable {
     var fileURL: URL?
     var fileOffset: Int64
     var fileLength: Int64
+    var mediaID: String?
     var deviceID: String?
 
     init(status: Int, headers: [String: String] = [:], body: Data = Data(), fileURL: URL? = nil,
-         fileOffset: Int64 = 0, fileLength: Int64 = 0, deviceID: String? = nil) {
+         fileOffset: Int64 = 0, fileLength: Int64 = 0, mediaID: String? = nil,
+         deviceID: String? = nil) {
         self.status = status
         self.headers = headers
         self.body = body
         self.fileURL = fileURL
         self.fileOffset = fileOffset
         self.fileLength = fileLength
+        self.mediaID = mediaID
         self.deviceID = deviceID
     }
 }
@@ -196,6 +199,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
     private let store: LANServerStore
     private var progressDidChange: (@Sendable (String, LANServerProgress) -> Void)?
     private var libraryDidChange: (@Sendable (LibrarySyncSnapshot) -> Void)?
+    private var mediaDidDelete: (@Sendable (String, URL) -> Void)?
     private var pairingCode: String?
     private var pairingExpiresAt: Date?
     private var pairingFailures = 0
@@ -357,6 +361,10 @@ final class LANServerRequestHandler: @unchecked Sendable {
         lock.withLock { libraryDidChange = handler }
     }
 
+    func setMediaDidDelete(_ callback: (@Sendable (String, URL) -> Void)?) {
+        lock.withLock { mediaDidDelete = callback }
+    }
+
     var currentLibrarySnapshot: LibrarySyncSnapshot {
         lock.withLock { librarySnapshot }
     }
@@ -474,6 +482,20 @@ final class LANServerRequestHandler: @unchecked Sendable {
     /// Other endpoints stay synchronous and share the same handler used by
     /// the unit tests.
     func handleAsync(_ request: LANServerRequest, now: Date = .now) async -> LANServerResponse {
+        if let mediaID = Self.deleteMediaID(from: request), request.method == "DELETE" {
+            guard authorizedDevice(request) != nil else {
+                return Self.error(401, "需要配对凭据")
+            }
+            await mediaPreparer.beginDeletion(mediaID: mediaID)
+            guard let device = authorizedDevice(request) else {
+                await mediaPreparer.endDeletion(mediaID: mediaID)
+                return Self.error(401, "需要配对凭据")
+            }
+            var response = deleteMedia(mediaID: mediaID)
+            await mediaPreparer.endDeletion(mediaID: mediaID)
+            response.deviceID = device.id
+            return response
+        }
         guard let mediaID = Self.streamMediaID(from: request),
               request.method == "GET" || request.method == "HEAD" else {
             return handle(request, now: now)
@@ -498,9 +520,15 @@ final class LANServerRequestHandler: @unchecked Sendable {
             return mediaList()
         }
         if components.count == 3, components[0] == "v1", components[1] == "media" {
-            guard request.method == "GET" else { return Self.error(405, "不支持此请求") }
-            guard let media = mediaIndex()[components[2]] else { return Self.error(404, "视频不存在") }
-            return Self.json(200, media)
+            switch request.method {
+            case "GET":
+                guard let media = mediaIndex()[components[2]] else { return Self.error(404, "视频不存在") }
+                return Self.json(200, media)
+            case "DELETE":
+                return deleteMedia(mediaID: components[2])
+            default:
+                return Self.error(405, "不支持此请求")
+            }
         }
         if components.count == 4, components[0] == "v1", components[1] == "media",
            components[3] == "stream" {
@@ -717,7 +745,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
         guard let file = mediaURL(for: media), let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
             return Self.error(404, "视频不可用")
         }
-        return fileResponse(file, request: request, size: Int64(size))
+        return fileResponse(file, request: request, size: Int64(size), mediaID: mediaID)
     }
 
     private func streamPrepared(mediaID: String, request: LANServerRequest) async -> LANServerResponse {
@@ -732,10 +760,15 @@ final class LANServerRequestHandler: @unchecked Sendable {
         guard let size = try? prepared.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
             return Self.error(404, "视频不可用")
         }
-        return fileResponse(prepared, request: request, size: Int64(size))
+        return fileResponse(prepared, request: request, size: Int64(size), mediaID: mediaID)
     }
 
-    private func fileResponse(_ file: URL, request: LANServerRequest, size: Int64) -> LANServerResponse {
+    private func fileResponse(
+        _ file: URL,
+        request: LANServerRequest,
+        size: Int64,
+        mediaID: String
+    ) -> LANServerResponse {
         let total = size
         var range: (offset: Int64, length: Int64, end: Int64)?
         if let value = request.headers["range"] {
@@ -757,10 +790,13 @@ final class LANServerRequestHandler: @unchecked Sendable {
         }
         let status = range == nil ? 200 : 206
         if request.method == "HEAD" {
-            return LANServerResponse(status: status, headers: headers)
+            return LANServerResponse(status: status, headers: headers, mediaID: mediaID)
         }
         guard request.method == "GET" else { return Self.error(405, "不支持此请求") }
-        return LANServerResponse(status: status, headers: headers, fileURL: file, fileOffset: offset, fileLength: length)
+        return LANServerResponse(
+            status: status, headers: headers, fileURL: file,
+            fileOffset: offset, fileLength: length, mediaID: mediaID
+        )
     }
 
     private static func streamMediaID(from request: LANServerRequest) -> String? {
@@ -768,6 +804,15 @@ final class LANServerRequestHandler: @unchecked Sendable {
         let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard components.count == 4, components[0] == "v1", components[1] == "media",
               components[3] == "stream" else { return nil }
+        return components[2]
+    }
+
+    private static func deleteMediaID(from request: LANServerRequest) -> String? {
+        guard let path = decodedPath(request.path) else { return nil }
+        let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard components.count == 3, components[0] == "v1", components[1] == "media" else {
+            return nil
+        }
         return components[2]
     }
 
@@ -786,6 +831,61 @@ final class LANServerRequestHandler: @unchecked Sendable {
             if Self.mediaID(path: canonical.path, size: size.int64Value, modifiedAt: modified) == media.id {
                 return canonical
             }
+        }
+        return nil
+    }
+
+    private func deleteMedia(mediaID: String) -> LANServerResponse {
+        guard let media = mediaIndex()[mediaID],
+              let file = deletableMediaFile(for: media) else {
+            return Self.error(404, "视频不存在或已取消共享")
+        }
+        let allowedRoots = lock.withLock { self.roots }
+        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true,
+              values.isSymbolicLink != true,
+              isInsideAllowedRoot(file, roots: allowedRoots),
+              let verified = self.media(for: file, roots: allowedRoots),
+              verified.id == mediaID else {
+            return Self.error(404, "视频不存在或已取消共享")
+        }
+        do {
+            try FileManager.default.removeItem(at: file)
+        } catch CocoaError.fileNoSuchFile {
+            return Self.error(404, "视频不存在或已取消共享")
+        } catch {
+            return Self.error(500, "无法永久删除这个视频，请检查 Mac 上的文件权限。")
+        }
+        let callback: (@Sendable (String, URL) -> Void)? = lock.withLock {
+            roots.removeAll { $0.standardizedFileURL.path == file.path }
+            progress.removeValue(forKey: mediaID)
+            persistLocked()
+            return mediaDidDelete
+        }
+        LocalRemux.removeCache(mediaID: mediaID)
+        callback?(mediaID, file)
+        return LANServerResponse(status: 204)
+    }
+
+    private func deletableMediaFile(for media: LANServerMedia) -> URL? {
+        let roots = lock.withLock { self.roots }
+        for root in roots {
+            if let file = canonicalFile(root), isInsideAllowedRoot(file, roots: roots),
+               let candidate = self.media(for: file, roots: roots), candidate.id == media.id {
+                return file
+            }
+            let candidate = root.appending(path: media.relativePath)
+            guard let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true,
+                  values.isSymbolicLink != true,
+                  let file = canonicalFile(candidate),
+                  candidate.standardizedFileURL.path == file.path,
+                  isInsideAllowedRoot(file, roots: roots),
+                  let verified = self.media(for: file, roots: roots),
+                  verified.id == media.id else {
+                continue
+            }
+            return file
         }
         return nil
     }
@@ -957,8 +1057,10 @@ private enum LANServerRandom {
 
 private actor LANMediaPreparer {
     private var inFlight: [String: Task<URL, Error>] = [:]
+    private var blocked: Set<String> = []
 
     func prepare(_ source: URL, mediaID: String) async throws -> URL {
+        guard !blocked.contains(mediaID) else { throw CancellationError() }
         if let running = inFlight[mediaID] {
             return try await running.value
         }
@@ -974,6 +1076,17 @@ private actor LANMediaPreparer {
             inFlight.removeValue(forKey: mediaID)
             throw error
         }
+    }
+
+    func beginDeletion(mediaID: String) async {
+        blocked.insert(mediaID)
+        guard let running = inFlight.removeValue(forKey: mediaID) else { return }
+        running.cancel()
+        _ = await running.result
+    }
+
+    func endDeletion(mediaID: String) {
+        blocked.remove(mediaID)
     }
 }
 
@@ -1099,6 +1212,7 @@ final class LANServer: @unchecked Sendable {
     private var readyWaiters: [(UUID, CheckedContinuation<UInt16, Error>)] = []
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var connectionDevices: [ObjectIdentifier: String] = [:]
+    private var connectionMedia: [ObjectIdentifier: String] = [:]
     private var buffered: [ObjectIdentifier: Data] = [:]
     private var fileHandles: [ObjectIdentifier: FileHandle] = [:]
 
@@ -1183,6 +1297,7 @@ final class LANServer: @unchecked Sendable {
             connections.values.forEach { $0.cancel() }
             connections.removeAll()
             connectionDevices.removeAll()
+            connectionMedia.removeAll()
             buffered.removeAll()
             fileHandles.values.forEach { try? $0.close() }
             fileHandles.removeAll()
@@ -1275,8 +1390,12 @@ final class LANServer: @unchecked Sendable {
     }
 
     private func send(_ response: LANServerResponse, on connection: NWConnection) {
+        let key = ObjectIdentifier(connection)
         if let deviceID = response.deviceID {
-            connectionDevices[ObjectIdentifier(connection)] = deviceID
+            connectionDevices[key] = deviceID
+        }
+        if let mediaID = response.mediaID {
+            connectionMedia[key] = mediaID
         }
         let reason = HTTPReason.phrase(for: response.status)
         var headers = response.headers
@@ -1319,6 +1438,7 @@ final class LANServer: @unchecked Sendable {
         let key = ObjectIdentifier(connection)
         connections.removeValue(forKey: key)
         connectionDevices.removeValue(forKey: key)
+        connectionMedia.removeValue(forKey: key)
         buffered.removeValue(forKey: key)
         try? fileHandles.removeValue(forKey: key)?.close()
         connection.cancel()
@@ -1327,6 +1447,15 @@ final class LANServer: @unchecked Sendable {
     func disconnect(deviceID: String) {
         queue.async {
             let keys = self.connections.keys.filter { self.connectionDevices[$0] == deviceID }
+            for key in keys {
+                if let connection = self.connections[key] { self.close(connection) }
+            }
+        }
+    }
+
+    func disconnect(mediaID: String) {
+        queue.async {
+            let keys = self.connections.keys.filter { self.connectionMedia[$0] == mediaID }
             for key in keys {
                 if let connection = self.connections[key] { self.close(connection) }
             }
@@ -1387,6 +1516,7 @@ private enum HTTPReason {
         case 416: "Range Not Satisfiable"
         case 422: "Unprocessable Content"
         case 429: "Too Many Requests"
+        case 500: "Internal Server Error"
         default: "Error"
         }
     }

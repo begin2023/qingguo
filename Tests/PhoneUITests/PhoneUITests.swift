@@ -681,6 +681,56 @@ final class PhoneUITests: XCTestCase {
         capture("remote-after-exit")
     }
 
+    @MainActor func testLoopbackDeleteWhenConfigured() throws {
+        guard let value = ProcessInfo.processInfo.environment["GUOGUO_LAN_TEST_PORT"],
+              let port = UInt16(value), port > 0 else { throw XCTSkip("需要本机测试视频服务") }
+        let app = launch(fixturePort: port)
+        app.tabBars.buttons["本地"].tap()
+        app.buttons["localFromMac"].tap()
+        XCTAssertTrue(app.buttons["lanMediaRow"].firstMatch.waitForExistence(timeout: 10))
+        let demo = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "Demo.mp4")
+        ).firstMatch
+        XCTAssertTrue(demo.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "lanMediaRow").count, 2)
+        demo.swipeLeft()
+        let delete = app.buttons["删除"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "共享视频左滑后没有显示删除操作")
+        capture("remote-delete-action")
+        delete.tap()
+
+        let deleteTitle = app.staticTexts["永久删除这个视频？"]
+        XCTAssertTrue(deleteTitle.waitForExistence(timeout: 5), "删除前没有显示二次确认")
+        let warning = app.staticTexts.matching(
+            NSPredicate(
+                format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                "彻底删除", "不会进入废纸篓", "无法恢复"
+            )
+        ).firstMatch
+        XCTAssertTrue(warning.exists, "确认提示没有明确说明永久删除且不进废纸篓")
+        capture("remote-delete-confirmation")
+
+        app.buttons["取消"].tap()
+        XCTAssertTrue(deleteTitle.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "lanMediaRow").count, 2,
+                       "取消删除后视频不应从列表消失")
+        if !delete.isHittable {
+            demo.swipeLeft()
+        }
+        waitUntil(NSPredicate(format: "isHittable == YES"), for: delete,
+                  timeout: 5, message: "取消后无法再次打开删除操作")
+        delete.tap()
+        XCTAssertTrue(deleteTitle.waitForExistence(timeout: 5))
+        app.buttons["永久删除"].tap()
+
+        XCTAssertTrue(demo.waitForNonExistence(timeout: 10), "永久删除后视频仍在列表中")
+        XCTAssertEqual(app.buttons.matching(identifier: "lanMediaRow").count, 1)
+        XCTAssertTrue(app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "Demo-2.mp4")
+        ).firstMatch.waitForExistence(timeout: 5))
+        capture("remote-after-delete")
+    }
+
     @MainActor func testLANRemotePlaybackWhenConfigured() throws {
         guard ProcessInfo.processInfo.environment["GUOGUO_LAN_DIRECT_CONNECT"] == "1" else {
             throw XCTSkip("需要先启动 Mac 局域网共享，并设置 GUOGUO_LAN_DIRECT_CONNECT=1")

@@ -309,6 +309,9 @@ final class LANShareModel {
     }
 
     private func apply(_ snapshot: LANShareSnapshot) {
+        if snapshot.isRunning {
+            pruneMissingRoots()
+        }
         pairing = snapshot.pairing
         devices = snapshot.devices
         pendingDevices = snapshot.pending
@@ -317,6 +320,16 @@ final class LANShareModel {
         if snapshot.isRunning, phase != .starting {
             phase = .running
         }
+        if snapshot.isRunning, phase == .running, !busy, sharedRoots.isEmpty {
+            setEnabled(false)
+        }
+    }
+
+    private func pruneMissingRoots() {
+        let existing = sharedRoots.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard existing.count != sharedRoots.count else { return }
+        sharedRoots = existing
+        persistRoots()
     }
 
     private func persistRoots() {
