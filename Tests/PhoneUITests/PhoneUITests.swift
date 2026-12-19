@@ -443,18 +443,13 @@ final class PhoneUITests: XCTestCase {
     }
 
     @MainActor func testBrightnessAndVolumeVerticalSwipes() {
-        XCUIDevice.shared.orientation = .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = launch(localFiles: true)
-        rotate(app, to: .portrait)
         app.tabBars.buttons["本地"].tap()
         let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
-        let pause = app.buttons["暂停"]
-        XCTAssertTrue(pause.waitForExistence(timeout: 8))
-        pause.tap()
-        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 8))
 
         let hud = app.descendants(matching: .any)["playerAdjustment"]
         func percent() -> Int {
@@ -466,44 +461,39 @@ final class PhoneUITests: XCTestCase {
             let end = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
-
-        drag(x: 0.24, from: 0.32, to: 0.68)
-        XCTAssertTrue(hud.waitForExistence(timeout: 2))
-        XCTAssertEqual(hud.label, "亮度")
-        let brightnessDown = percent()
-        XCTAssertTrue((0...100).contains(brightnessDown))
-        drag(x: 0.24, from: 0.68, to: 0.32)
-        waitUntil(NSPredicate(format: "value != %@", "\(brightnessDown)%"), for: hud,
-                  timeout: 2, message: "左侧上滑没有改变亮度")
-        let brightnessUp = percent()
-        XCTAssertGreaterThan(brightnessUp, brightnessDown)
-        capture("brightness-hud")
-
-        drag(x: 0.76, from: 0.32, to: 0.68)
-        waitUntil(NSPredicate(format: "label == %@", "音量"), for: hud,
-                  timeout: 2, message: "右侧上下滑没有显示音量")
-        let volumeDown = percent()
-        XCTAssertTrue((0..<100).contains(volumeDown))
-        drag(x: 0.76, from: 0.68, to: 0.32)
-        waitUntil(NSPredicate(format: "value != %@", "\(volumeDown)%"), for: hud,
-                  timeout: 2, message: "右侧上滑没有提高音量")
-        let volumeUp = percent()
-        XCTAssertGreaterThan(volumeUp, volumeDown)
-        capture("volume-hud")
-
-        XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["Sample-01.mp4"].waitForExistence(timeout: 2))
-        XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
+        func verifySide(x: CGFloat, label: String, captureName: String) {
+            drag(x: x, from: 0.32, to: 0.68)
+            XCTAssertTrue(hud.waitForExistence(timeout: 2), "\(label)没有显示")
+            XCTAssertEqual(hud.label, label)
+            let down = percent()
+            XCTAssertTrue((0..<100).contains(down), "\(label)下滑后没有下降")
+            drag(x: x, from: 0.68, to: 0.32)
+            waitUntil(NSPredicate(format: "value != %@", "\(down)%"), for: hud,
+                      timeout: 2, message: "\(label)上滑没有增加")
+            let up = percent()
+            XCTAssertGreaterThan(up, down)
+            capture(captureName)
+            XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
+        }
 
         rotate(app, to: .landscapeLeft)
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 6))
+        verifySide(x: 0.08, label: "亮度", captureName: "landscape-left-brightness")
+        verifySide(x: 0.92, label: "音量", captureName: "landscape-left-volume")
+
+        rotate(app, to: .portrait)
+        drag(x: 0.24, from: 0.32, to: 0.68)
+        XCTAssertFalse(hud.waitForExistence(timeout: 1.5), "竖屏仍然响应了亮度手势")
         drag(x: 0.76, from: 0.32, to: 0.68)
-        waitUntil(NSPredicate(format: "label == %@", "音量"), for: hud,
-                  timeout: 2, message: "横屏右侧上下滑没有显示音量")
-        let landscapeVolume = percent()
-        XCTAssertTrue((0..<100).contains(landscapeVolume))
-        capture("landscape-volume-hud")
-        XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(hud.waitForExistence(timeout: 1.5), "竖屏仍然响应了音量手势")
+
+        rotate(app, to: .landscapeRight)
+        verifySide(x: 0.08, label: "亮度", captureName: "landscape-right-brightness")
+        verifySide(x: 0.92, label: "音量", captureName: "landscape-right-volume")
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.staticTexts["Sample-01.mp4"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
     }
 
     @MainActor func testLocalPlaylistAndPlayer() throws {

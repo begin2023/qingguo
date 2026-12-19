@@ -4,39 +4,59 @@ import Testing
 #if os(iOS)
 struct PhonePlayerAdjustmentTests {
     @Test func leftAndRightSidesAreSelectedFromGestureStart() {
+        let size = CGSize(width: 956, height: 440)
         let upward = CGPoint(x: 4, y: -120)
         #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: CGPoint(x: 80, y: 400), width: 440, translation: upward
+            startLocation: CGPoint(x: 160, y: 220), size: size,
+            translation: upward, isLandscape: true
         ) == .brightness)
         #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: CGPoint(x: 330, y: 400), width: 440, translation: upward
+            startLocation: CGPoint(x: 800, y: 220), size: size,
+            translation: upward, isLandscape: true
         ) == .volume)
 
         let crossedCenter = PhonePlayerGesturePolicy.startLocation(
-            location: CGPoint(x: 300, y: 280), translation: CGPoint(x: 160, y: -120)
+            location: CGPoint(x: 500, y: 220), translation: CGPoint(x: 160, y: -120)
         )
-        #expect(crossedCenter.x == 140)
+        #expect(crossedCenter.x == 340)
         #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: crossedCenter, width: 440, translation: upward
+            startLocation: crossedCenter, size: size,
+            translation: upward, isLandscape: true
         ) == .brightness)
     }
 
     @Test func horizontalAndEdgeGesturesAreNotAdjustments() {
+        let size = CGSize(width: 956, height: 440)
         let vertical = CGPoint(x: 20, y: -80)
         #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: CGPoint(x: 20, y: 400), width: 440, translation: vertical
+            startLocation: CGPoint(x: 20, y: 220), size: size,
+            translation: vertical, isLandscape: true
         ) == nil)
         #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: CGPoint(x: 440, y: 400), width: 440, translation: vertical
+            startLocation: CGPoint(x: 956, y: 220), size: size,
+            translation: vertical, isLandscape: true
         ) == nil)
         #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: CGPoint(x: 100, y: 400), width: 440,
-            translation: CGPoint(x: 100, y: -40)
+            startLocation: CGPoint(x: 160, y: 220), size: size,
+            translation: CGPoint(x: 100, y: -40), isLandscape: true
         ) == nil)
         #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: CGPoint(x: 100, y: 400), width: 440,
-            translation: .zero
+            startLocation: CGPoint(x: 160, y: 220), size: size,
+            translation: .zero, isLandscape: true
         ) == nil)
+        #expect(PhonePlayerGesturePolicy.kind(
+            startLocation: CGPoint(x: 160, y: 220),
+            size: CGSize(width: 440, height: 956),
+            translation: vertical, isLandscape: false
+        ) == nil)
+    }
+
+    @Test func diagonalGestureWithVerticalIntentIsAccepted() {
+        let size = CGSize(width: 956, height: 440)
+        #expect(PhonePlayerGesturePolicy.kind(
+            startLocation: CGPoint(x: 160, y: 220), size: size,
+            translation: CGPoint(x: 40, y: -100), isLandscape: true
+        ) == .brightness)
     }
 
     @Test func upwardIncreasesAndDownwardDecreases() {

@@ -30,15 +30,18 @@ enum PhonePlayerGesturePolicy {
 
     static func kind(
         startLocation: CGPoint,
-        width: CGFloat,
-        translation: CGPoint
+        size: CGSize,
+        translation: CGPoint,
+        isLandscape: Bool
     ) -> PhonePlayerAdjustmentKind? {
-        guard width > 0,
+        guard isLandscape,
+              size.width > size.height,
+              size.width > 0,
               startLocation.x > minimumLeadingInset,
-              startLocation.x < width,
+              startLocation.x < size.width,
               abs(translation.y) >= minimumVerticalTravel,
-              abs(translation.y) > abs(translation.x) else { return nil }
-        return startLocation.x < width / 2 ? .brightness : .volume
+              abs(translation.y) >= abs(translation.x) * 0.75 else { return nil }
+        return startLocation.x < size.width / 2 ? .brightness : .volume
     }
 
     static func adjustedValue(initial: Double, translationY: CGFloat, height: CGFloat) -> Double {

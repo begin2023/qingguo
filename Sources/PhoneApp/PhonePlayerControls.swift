@@ -104,7 +104,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 .padding(.trailing, inset)
                 .ignoresSafeArea(edges: inset == 0 ? .all : [.top, .bottom, .leading])
                 if panel == nil {
-                    touchSurface.ignoresSafeArea()
+                    touchSurface(landscape: landscape).ignoresSafeArea()
                 }
                 if controlsVisible {
                     controls
@@ -143,6 +143,9 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 }
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: panel)
+            .onChange(of: landscape) {
+                if !landscape { cancelAdjustment() }
+            }
         }
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
@@ -197,8 +200,8 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         }
     }
 
-    private var touchSurface: some View {
-        PhoneVideoGestures(tap: {
+    private func touchSurface(landscape: Bool) -> some View {
+        PhoneVideoGestures(landscape: landscape, tap: {
             if visible && ready { visible = false } else { reveal() }
         }, doubleTap: {
             if ready { togglePlay(); reveal() }
@@ -212,6 +215,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         }, adjust: { gesturePhase, kind, translation, height in
             adjust(gesturePhase, kind: kind, translation: translation, height: height)
         })
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func endBoost() {
@@ -552,6 +556,7 @@ struct PhoneVideoSurface: UIViewRepresentable {
 }
 
 private struct PhoneVideoGestures: UIViewRepresentable {
+    let landscape: Bool
     let tap: () -> Void
     let doubleTap: () -> Void
     let hold: (Bool) -> Void
@@ -566,6 +571,8 @@ private struct PhoneVideoGestures: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
+        view.backgroundColor = .clear
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let target = context.coordinator
         let single = UITapGestureRecognizer(target: target, action: #selector(Coordinator.single))
         let double = UITapGestureRecognizer(target: target, action: #selector(Coordinator.double))
@@ -593,19 +600,21 @@ private struct PhoneVideoGestures: UIViewRepresentable {
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             if let pan = gesture as? UIPanGestureRecognizer {
-                guard let view = pan.view else { return false }
-                let translation = pan.translation(in: view)
+                guard let window = pan.view?.window else { return false }
+                let translation = pan.translation(in: window)
                 let start = PhonePlayerGesturePolicy.startLocation(
-                    location: pan.location(in: view),
+                    location: pan.location(in: window),
                     translation: translation
                 )
                 return PhonePlayerGesturePolicy.kind(
                     startLocation: start,
-                    width: view.bounds.width,
-                    translation: translation
+                    size: window.bounds.size,
+                    translation: translation,
+                    isLandscape: actions.landscape
                 ) != nil
             }
-            return gesture.location(in: gesture.view).x > PhonePlayerGesturePolicy.minimumLeadingInset
+            guard let window = gesture.view?.window else { return false }
+            return gesture.location(in: window).x > PhonePlayerGesturePolicy.minimumLeadingInset
         }
 
         func gestureRecognizer(
@@ -627,32 +636,42 @@ private struct PhoneVideoGestures: UIViewRepresentable {
         }
 
         @objc func pan(_ gesture: UIPanGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            let translation = gesture.translation(in: view)
+            guard let window = gesture.view?.window else { return }
+            let translation = gesture.translation(in: window)
             switch gesture.state {
             case .began:
                 let start = PhonePlayerGesturePolicy.startLocation(
-                    location: gesture.location(in: view),
+                    location: gesture.location(in: window),
                     translation: translation
                 )
                 guard let kind = PhonePlayerGesturePolicy.kind(
                     startLocation: start,
-                    width: view.bounds.width,
-                    translation: translation
+                    size: window.bounds.size,
+                    translation: translation,
+                    isLandscape: actions.landscape
                 ) else { return }
                 activeKind = kind
                 actions.hold(false)
-                actions.adjust(.began, kind, translation, view.bounds.height)
+                actions.adjust(.began, kind, translation, window.bounds.height)
             case .changed:
                 guard let activeKind else { return }
-                actions.adjust(.changed, activeKind, translation, view.bounds.height)
+                guard actions.landscape else {
+                    actions.adjust(.cancelled, activeKind, translation, window.bounds.height)
+                    self.activeKind = nil
+                    return
+                }
+                actions.adjust(.changed, activeKind, translation, window.bounds.height)
             case .ended:
                 guard let activeKind else { return }
-                actions.adjust(.ended, activeKind, translation, view.bounds.height)
+                if actions.landscape {
+                    actions.adjust(.ended, activeKind, translation, window.bounds.height)
+                } else {
+                    actions.adjust(.cancelled, activeKind, translation, window.bounds.height)
+                }
                 self.activeKind = nil
             case .cancelled, .failed:
                 guard let activeKind else { return }
-                actions.adjust(.cancelled, activeKind, translation, view.bounds.height)
+                actions.adjust(.cancelled, activeKind, translation, window.bounds.height)
                 self.activeKind = nil
             default:
                 break
