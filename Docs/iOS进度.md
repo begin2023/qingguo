@@ -158,4 +158,5 @@ xcodebuild -project GuoguoIOS.xcodeproj -scheme Guoguo \
 - 「来自 Mac」播放器现在接收当前共享列表，支持「选集」面板、上一个/下一个切换，并在切换视频时保存上一项的进度；共享列表只有一个视频时仍保持简洁的单视频控制栏。
 - 所有基于 `PhonePlayerStage` 的播放器（在线短剧、本地和「来自 Mac」）在横屏控制栏显示「锁定横屏 / 已锁定」按钮。锁定通过 `UIApplicationDelegate` 的 `supportedInterfaceOrientationsFor` 和 `UIWindowScene.requestGeometryUpdate` 真正限制为横屏；退出播放器或解锁时恢复竖屏/自由旋转，状态不跨启动保存。
 - 历史封面同时修复了三处：播放记录写入时保留已有非空封面；同步合并时从收藏、追更和旧历史补齐缺失封面，且不改变播放进度与时间戳；手机「我的」历史页在封面为空或加载失败时向在线接口取回封面并持久化。
-- 验证：`swift test` 29 项通过；iPhone 17 Pro Max 模拟器 `GuoguoPlaybackTests` 19 项通过。模拟器通过共享播放器选集切换、共享播放器横屏锁定/解锁、在线播放器横屏锁定、左右滑进度、亮度音量、长按 2×、本地列表和页面返回回归。实际查看共享选集面板、共享/在线横屏锁定状态和历史封面截图。真机覆盖安装与自动续签状态在本轮交付后确认。
+- 验证：`swift test` 29 项通过；iPhone 17 Pro Max 模拟器 `GuoguoPlaybackTests` 19 项通过。模拟器通过共享播放器选集切换、共享播放器横屏锁定/解锁、在线播放器横屏锁定、左右滑进度、亮度音量、长按 2×、本地列表和页面返回回归。实际查看共享选集面板、共享/在线横屏锁定状态和历史封面截图。
+- 交付：代码提交 `0a9d0c7` 已推送至 `origin/codex/ios-playback`；Mac Release 安装于 `/Applications/轻果.app`。2026-12-19 13:10 CST 已通过无线 `devicectl` 将新版覆盖安装到 iPhone 17 Pro Max（轻果 `0.1.0` 构建号 `1`），自动续签任务已重新加载，当前签名有效至 `2026-12-26 01:25:24 CST`。
