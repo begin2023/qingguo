@@ -12,7 +12,8 @@ final class PhoneSyncCoordinator {
     private weak var library: Library?
     private var pollingTask: Task<Void, Never>?
     private var pushTask: Task<Void, Never>?
-    private var syncing = false
+    private var exchange: Task<Void, Never>?
+    private var foreground = true
 
     func start(library: Library) {
         self.library = library
@@ -23,30 +24,43 @@ final class PhoneSyncCoordinator {
         guard pollingTask == nil else { return }
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.syncNow()
+                if let self, self.foreground {
+                    self.client.reconnectIfNeeded()
+                    await self.syncNow()
+                }
                 do { try await Task.sleep(for: .seconds(2)) }
                 catch { return }
             }
         }
     }
 
-    func stop() {
-        pollingTask?.cancel()
-        pollingTask = nil
-        pushTask?.cancel()
-        pushTask = nil
-        library?.syncDidChange = nil
-        client.stop()
+    func suspend() {
+        foreground = false
+        Task { await syncNow() }
+    }
+
+    func resume() {
+        foreground = true
+        client.start()
+        client.reconnectIfNeeded(immediately: true)
+        Task { await syncNow() }
     }
 
     func syncNow() async {
-        guard !syncing, let library, client.state == .connected else { return }
-        syncing = true
-        defer { syncing = false }
-        let result = await client.exchangeLibrary(library.syncSnapshot)
-        if case let .success(remote) = result, !Task.isCancelled {
-            library.applyRemoteSync(remote)
+        if let exchange {
+            await exchange.value
+            return
         }
+        guard let library, client.state == .connected else { return }
+        let work = Task { [client] in
+            let result = await client.exchangeLibrary(library.syncSnapshot)
+            if case let .success(remote) = result, remote != library.syncSnapshot {
+                library.applyRemoteSync(remote)
+            }
+        }
+        exchange = work
+        await work.value
+        exchange = nil
     }
 
     private func schedulePush() {

@@ -25,11 +25,14 @@ struct PhoneLANView: View {
         List {
             statusSection
                 .phoneLANListRow()
-            if !client.servers.isEmpty && client.state != .connected {
+            if !client.servers.isEmpty && client.state != .connected && !waitingForTrust {
                 serverSection
                     .phoneLANListRow()
             }
             switch client.state {
+            case .awaitingTrust(let confirmation):
+                trustSection(confirmation)
+                    .phoneLANListRow()
             case .connecting:
                 connectingSection
                     .phoneLANListRow()
@@ -81,7 +84,7 @@ struct PhoneLANView: View {
                     }
                 }
                 .accessibilityLabel("刷新局域网视频")
-                .disabled(deletingID != nil)
+                .disabled(deletingID != nil || waitingForTrust)
             }
         }
         .task {
@@ -89,12 +92,14 @@ struct PhoneLANView: View {
             if PhoneTestEnvironment.enabled,
                let value = ProcessInfo.processInfo.environment["GUOGUO_LAN_TEST_PORT"],
                let port = UInt16(value), port > 0 {
-                client.select(LANRemoteServer(id: "player-fixture", name: "测试 Mac",
-                                              host: "127.0.0.1", port: Int(port)))
+                client.start()
                 return
             }
             #endif
-            if PhoneTestEnvironment.lanEnabled { client.start() }
+            if PhoneTestEnvironment.lanEnabled {
+                client.start()
+                if client.state == .connected { client.refresh() }
+            }
         }
         .phonePlayerCover(item: $playing, onDismiss: { client.refresh() }) { media in
             LANRemotePlayer(client: client, videos: client.media, first: media)
@@ -120,6 +125,23 @@ struct PhoneLANView: View {
         }
     }
 
+    private var waitingForTrust: Bool {
+        if case .awaitingTrust = client.state { return true }
+        return false
+    }
+
+    private func trustSection(_ confirmation: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "macbook.and.iphone").font(.largeTitle).foregroundStyle(Color.coral)
+            Text("在 Mac 上点「信任」").font(.headline)
+            Text(confirmation).font(.system(size: 34, weight: .semibold, design: .rounded))
+                .monospacedDigit().tracking(5).accessibilityIdentifier("lanConfirmation")
+            Text("核对两端数字即可，无需输入。信任后会自动同步观看历史和收藏，并能播放或永久删除已共享的视频。")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 28).frame(maxWidth: .infinity)
+    }
+
     private var statusSection: some View {
         HStack(spacing: 12) {
             Image(systemName: statusIcon)
@@ -140,7 +162,7 @@ struct PhoneLANView: View {
     private var statusIcon: String {
         switch client.state {
         case .connected: "wifi.circle.fill"
-        case .connecting: "hourglass.circle.fill"
+        case .connecting, .awaitingTrust: "hourglass.circle.fill"
         case .unavailable: "wifi.exclamationmark"
         case .idle, .searching: "wifi"
         }
@@ -149,7 +171,7 @@ struct PhoneLANView: View {
     private var statusColor: Color {
         switch client.state {
         case .connected: .green
-        case .connecting: .orange
+        case .connecting, .awaitingTrust: .orange
         case .unavailable: .orange
         case .idle, .searching: .coral
         }
@@ -158,8 +180,9 @@ struct PhoneLANView: View {
     private var statusTitle: String {
         switch client.state {
         case .idle: "正在准备搜索"
-        case .searching: "正在查找同一局域网内的 Mac"
+        case .searching: client.servers.isEmpty ? "正在查找同一局域网内的 Mac" : "选择要连接的 Mac"
         case .connecting: "正在连接 Mac"
+        case .awaitingTrust: "等待 Mac 确认"
         case .connected: "已连接到 \(client.selectedServer?.name ?? "Mac")"
         case .unavailable: "暂时无法连接"
         }
@@ -168,7 +191,15 @@ struct PhoneLANView: View {
     private var statusDetail: String {
         switch client.state {
         case .connected:
-            "\(client.media.count) 个共享视频 · 左滑可永久删除 Mac 原文件"
+            if let lastSync = client.lastSync {
+                "最近同步 \(lastSync.formatted(date: .omitted, time: .standard)) · \(client.media.count) 个共享视频"
+            } else {
+                "已连接 · \(client.media.count) 个共享视频"
+            }
+        case .awaitingTrust:
+            client.selectedServer?.name ?? "首次连接需要信任"
+        case .searching where !client.servers.isEmpty:
+            "首次连接需在 Mac 上确认，以后自动同步"
         case .unavailable:
             "检查电脑是否唤醒、轻果是否打开并开启共享"
         default:
@@ -184,7 +215,7 @@ struct PhoneLANView: View {
             } else {
                 Image(systemName: "macbook.and.iphone").font(.largeTitle).foregroundStyle(.secondary)
                 Text("没有发现 Mac").font(.headline)
-                Text("请先在 Mac 轻果的「本地播放」中打开「局域网共享」，并添加至少一个共享文件夹或视频。")
+                Text("请确认电脑已唤醒，且 Mac 轻果「本地播放」中的局域网共享已开启。")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button("重新搜索", systemImage: "arrow.clockwise") { client.retryDiscovery() }
                     .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
@@ -218,8 +249,8 @@ struct PhoneLANView: View {
                 Text(server.name)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text("\(server.host):\(server.port)")
-                    .font(.caption.monospacedDigit())
+                Text("轻点连接 · 首次需在 Mac 上信任")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
@@ -238,7 +269,7 @@ struct PhoneLANView: View {
     private var connectingSection: some View {
         VStack(spacing: 12) {
             ProgressView()
-            Text("正在直接连接 Mac…").font(.subheadline).foregroundStyle(.secondary)
+            Text("正在连接 Mac…").font(.subheadline).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity).padding(28)
     }
@@ -269,8 +300,8 @@ struct PhoneLANView: View {
         HStack {
             Text("共享的视频").font(.headline)
             Spacer()
-            if client.isDiscovering {
-                ProgressView().controlSize(.small)
+            if !client.media.isEmpty {
+                Text("左滑可永久删除 Mac 原文件").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -279,7 +310,7 @@ struct PhoneLANView: View {
         ContentUnavailableView(
             "Mac 上没有共享视频",
             systemImage: "folder.badge.questionmark",
-            description: Text("请在 Mac 轻果的「局域网共享」中添加允许访问的文件夹或视频。")
+            description: Text("无需添加视频也能同步历史和收藏。要播放本地视频，请在 Mac 端「共享」中添加。")
         )
         .frame(maxWidth: .infinity, minHeight: 180)
     }
@@ -407,6 +438,7 @@ private struct LANRemotePlayer: View {
     @State private var panel: PhonePlayerPanel?
     @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = 1.0
     @State private var playbackPosition: LANPlaybackPosition?
+    @State private var lastHeartbeat: Date?
     @State private var lastSaved = Date()
     @State private var conflict: LANRemoteProgress?
     @State private var conflictSaving = false
@@ -513,12 +545,14 @@ private struct LANRemotePlayer: View {
         .foregroundStyle(.white)
         .task(id: requestToken) { await preparePlayback(requestToken) }
         .onDisappear {
+            updatePlayback(false)
             save(completed: ended)
             ready = false
             player.pause()
             player.replaceCurrentItem(with: nil)
         }
         .onChange(of: phase) {
+            if phase != .active { updatePlayback(false) }
             if phase != .active && player.timeControlStatus != .paused {
                 player.pause()
                 save()
@@ -526,6 +560,9 @@ private struct LANRemotePlayer: View {
         }
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
             tick()
+        }
+        .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { _ in
+            updatePlayback(player.timeControlStatus == .playing)
         }
         .onReceive(player.publisher(for: \.currentItem?.status).receive(on: RunLoop.main)) { status in
             guard let status, status == player.currentItem?.status else { return }
@@ -572,6 +609,7 @@ private struct LANRemotePlayer: View {
     }
 
     private func load() {
+        updatePlayback(false)
         player.pause()
         player.replaceCurrentItem(with: nil)
         requestToken = UUID()
@@ -681,8 +719,21 @@ private struct LANRemotePlayer: View {
         }
     }
 
+    private func updatePlayback(_ playing: Bool) {
+        guard let playbackPosition else { return }
+        if playing, ready, phase == .active, failed == nil, !ended {
+            if let lastHeartbeat, Date().timeIntervalSince(lastHeartbeat) < 15 { return }
+            lastHeartbeat = Date()
+            client.reportPlayback(playbackPosition, playing: true)
+        } else if lastHeartbeat != nil {
+            lastHeartbeat = nil
+            client.reportPlayback(playbackPosition, playing: false)
+        }
+    }
+
     private func tick() {
         guard ready, let item = player.currentItem else { return }
+        updatePlayback(player.timeControlStatus == .playing)
         if player.status == .failed || item.status == .failed {
             failed = item.error?.localizedDescription ?? "播放中断，请检查局域网连接。"
             return

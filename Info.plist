@@ -13,7 +13,7 @@
     <key>CFBundleVersion</key><string>8</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>轻果需要接受同一局域网内你已授权 iPhone 的连接，以共享你明确选择的视频。</string>
+    <string>轻果允许你信任的 iPhone 同步观看历史、收藏和搜索记录，并访问你选择的共享视频。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>&#95;guoguo&#46;&#95;tcp</string>

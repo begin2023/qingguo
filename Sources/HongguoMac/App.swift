@@ -145,6 +145,9 @@ struct Browser: View {
         .environment(window)
         .ignoresSafeArea(.container, edges: .top)
         .buttonStyle(.plain)
+        .overlay(alignment: .top) {
+            if !watching { LANTrustRequestBanner(model: lanShare) }
+        }
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 22).strokeBorder(Color.coral, lineWidth: 3).padding(10)

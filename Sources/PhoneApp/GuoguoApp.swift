@@ -188,6 +188,7 @@ struct GuoguoApp: App {
 
 private struct PhoneRoot: View {
     @Bindable var library: Library
+    @Environment(\.scenePhase) private var phase
     @State private var chart = Chart.hot
     @State private var sync = PhoneSyncCoordinator()
 
@@ -232,13 +233,21 @@ private struct PhoneRoot: View {
             Tab("我的", systemImage: "person.fill") { PhoneLibrary() }
         }
         .phonePlayerCover(item: $library.selected) { drama in
-            PhonePlayer(drama: drama, library: library).id(drama.id)
+            PhonePlayer(drama: drama, library: library, sync: sync).id(drama.id)
                 .environment(library)
         }
         .task {
             if PhoneTestEnvironment.lanEnabled {
                 sync.start(library: library)
             }
+        }
+        .onChange(of: phase) {
+            guard PhoneTestEnvironment.lanEnabled else { return }
+            if phase == .active { sync.resume() }
+            if phase == .background { sync.suspend() }
+        }
+        .onChange(of: sync.client.state) {
+            if sync.client.state == .connected { Task { await sync.syncNow() } }
         }
     }
 }

@@ -35,6 +35,7 @@ struct VideoControls: View {
         let current: Episode?
         let progress: ProgressRecord?
         let select: (Episode) -> Void
+        let resume: () -> OnlinePlaybackCheckpoint.Resume?
         @Binding var quality: Int
 
         var currentQuality: Int {
@@ -448,6 +449,14 @@ struct VideoControls: View {
                 Diagnostics.record("player.replay", attempt: attempt)
                 ended = false
                 player.seek(to: .zero)
+            } else if let online, let target = online.resume() {
+                switch target {
+                case .episode(let episode):
+                    online.select(episode)
+                    return
+                case .seek(let position):
+                    seek(to: position)
+                }
             } else if let target = resumePosition?() {
                 seek(to: target)
             }

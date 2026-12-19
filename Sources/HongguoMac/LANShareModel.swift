@@ -16,6 +16,7 @@ struct LANSharePendingDevice: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let requestedAt: Date
+    var confirmation: String?
 }
 
 struct LANShareSnapshot: Equatable, Sendable {
@@ -80,10 +81,12 @@ final class LANShareModel {
     private(set) var sharedMediaCount = 0
     private(set) var errorMessage: String?
     private(set) var busy = false
+    var showingSettings = false
 
     var backend: LANShareBackend
     private let defaults: UserDefaults
     private let rootsKey = "lanShareRoots"
+    private let enabledKey = "lanShareEnabled"
     private var monitorTask: Task<Void, Never>?
     private var operationID = UUID()
 
@@ -101,8 +104,8 @@ final class LANShareModel {
             "正在局域网共享"
         case .stopping:
             "正在关闭…"
-        case let .failed(message):
-            message
+        case .failed:
+            "启动失败"
         }
     }
 
@@ -118,8 +121,10 @@ final class LANShareModel {
 
     func setBackend(_ backend: LANShareBackend) {
         self.backend = backend
-        backend.updateRoots?(sharedRoots)
-        if isEnabled {
+        if phase == .off, defaults.object(forKey: enabledKey) as? Bool ?? true {
+            setEnabled(true)
+        } else {
+            backend.updateRoots?(sharedRoots)
             Task { await refreshSnapshot() }
         }
     }
@@ -134,29 +139,23 @@ final class LANShareModel {
         }
         sharedRoots.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         persistRoots()
-        if isEnabled { restartForRootChanges() }
     }
 
     func removeRoot(_ url: URL) {
         let path = url.standardizedFileURL.path
         sharedRoots.removeAll { $0.standardizedFileURL.path == path }
         persistRoots()
-        if isEnabled { restartForRootChanges() }
     }
 
     func clearRoots() {
         guard !sharedRoots.isEmpty else { return }
         sharedRoots.removeAll()
         persistRoots()
-        if isEnabled { restartForRootChanges() }
     }
 
     func setEnabled(_ enabled: Bool) {
         guard !busy, enabled != isEnabled else { return }
-        guard !enabled || !sharedRoots.isEmpty else {
-            phase = .failed("请先添加允许访问的文件夹或视频。")
-            return
-        }
+        defaults.set(enabled, forKey: enabledKey)
         busy = true
         let operation = UUID()
         operationID = operation
@@ -190,7 +189,6 @@ final class LANShareModel {
                 guard self.operationID == operation else { return }
                 self.phase = .off
                 self.pairing = nil
-                self.devices = []
                 self.pendingDevices = []
                 self.sharedMediaCount = 0
                 self.errorMessage = nil
@@ -215,7 +213,7 @@ final class LANShareModel {
     }
 
     func revoke(_ device: LANShareDevice) {
-        guard isEnabled, !busy else { return }
+        guard !busy else { return }
         busy = true
         Task { [weak self] in
             guard let self else { return }
@@ -257,54 +255,22 @@ final class LANShareModel {
         }
     }
 
-    func stopIfNeeded() {
-        guard isEnabled || phase == .starting else { return }
-        setEnabled(false)
-    }
-
-    private func restartForRootChanges() {
-        guard !busy else { return }
-        busy = true
-        let operation = UUID()
-        operationID = operation
-        Task { [weak self] in
-            guard let self else { return }
-            await self.backend.stop()
-            guard self.operationID == operation else { return }
-            do {
-                let snapshot = try await self.backend.start(self.sharedRoots)
-                guard self.operationID == operation else { return }
-                self.apply(snapshot)
-                self.phase = .running
-                self.busy = false
-                self.startMonitoring(operation: operation)
-            } catch {
-                guard self.operationID == operation else { return }
-                self.phase = .failed(error.localizedDescription)
-                self.errorMessage = error.localizedDescription
-                self.busy = false
-            }
-        }
-    }
-
     private func startMonitoring(operation: UUID) {
         monitorTask?.cancel()
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, let self, self.operationID == operation,
-                      self.isEnabled, !self.busy else { continue }
-                let snapshot = await self.backend.snapshot()
-                guard !Task.isCancelled, self.operationID == operation else { return }
-                self.apply(snapshot)
+                guard !Task.isCancelled, let self, self.operationID == operation, self.isEnabled else { return }
+                await self.refreshSnapshot()
             }
         }
     }
 
     private func refreshSnapshot() async {
-        guard isEnabled, !busy else { return }
+        guard !busy else { return }
+        let operation = operationID
         let snapshot = await backend.snapshot()
-        guard isEnabled else { return }
+        guard !Task.isCancelled, operationID == operation, !busy else { return }
         apply(snapshot)
     }
 
@@ -314,14 +280,11 @@ final class LANShareModel {
         }
         pairing = snapshot.pairing
         devices = snapshot.devices
-        pendingDevices = snapshot.pending
+        pendingDevices = snapshot.isRunning ? snapshot.pending : []
         sharedMediaCount = snapshot.sharedMediaCount
         errorMessage = snapshot.errorMessage
         if snapshot.isRunning, phase != .starting {
             phase = .running
-        }
-        if snapshot.isRunning, phase == .running, !busy, sharedRoots.isEmpty {
-            setEnabled(false)
         }
     }
 

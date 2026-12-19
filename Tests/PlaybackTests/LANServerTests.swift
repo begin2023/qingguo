@@ -86,6 +86,61 @@ struct LANServerTests {
         #expect(handler.handle(auth(second.token, path: "/v1/media")).status == 200)
     }
 
+    @Test func trustSurvivesRestartAndRejectsImpersonationAndRevocation() throws {
+        let folder = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = LANServerStore(directory: folder)
+        let legacy = LANServerRequestHandler(store: store)
+        let old = try connect(legacy)
+        let time = Date(timeIntervalSince1970: 1_800_000_000.125)
+        var snapshot = LibrarySyncSnapshot.empty
+        snapshot.search = .init(terms: ["保存"], updatedAt: time)
+        legacy.mergeLibrary(snapshot)
+        let server = LANServerRequestHandler(requiresApproval: true, store: store)
+        #expect(server.currentLibrarySnapshot == snapshot)
+        #expect(server.pairedDevices.isEmpty)
+        #expect(server.handle(auth(old.token, path: "/v1/sync")).status == 401)
+        let info = server.handle(LANServerRequest(method: "GET", target: "/v1/info"))
+        let details = try #require(JSONSerialization.jsonObject(with: info.body) as? [String: Any])
+        let trustID = try #require(details["trustID"] as? String)
+        let phone = UUID().uuidString
+        let key = UUID().uuidString + UUID().uuidString
+        let body = try JSONEncoder().encode(["deviceID": phone, "deviceName": "iPhone", "trustID": trustID])
+        let request = auth(key, method: "POST", path: "/v1/connect", body: body)
+        let otherKey = UUID().uuidString + UUID().uuidString
+        let other = auth(otherKey, method: "POST", path: "/v1/connect", body: body)
+        #expect(server.handle(LANServerRequest(method: "POST", target: "/v1/connect", body: body)).status == 403)
+        let waiting = server.handle(request)
+        #expect(waiting.status == 202)
+        #expect(server.handle(request) == waiting)
+        #expect(server.handle(other).status == 409)
+        #expect(server.pendingDevices.count == 1)
+        #expect(server.pendingDevices.first?.confirmation?.count == 4)
+        #expect(server.handle(auth(key, path: "/v1/media")).status == 401)
+        #expect(server.handle(auth(key, path: "/v1/sync")).status == 401)
+        #expect(server.approvePending(id: phone) != nil)
+        let restored = LANServerRequestHandler(deviceName: "改名后的 Mac", requiresApproval: true, store: store)
+        #expect(restored.handle(request).status == 204)
+        #expect(restored.handle(other).status == 403)
+        #expect(restored.pairedDevices.map(\.id) == [phone])
+        #expect(restored.pendingDevices.isEmpty)
+        #expect(restored.handle(auth(key, path: "/v1/media")).status == 200)
+        #expect(!String(decoding: try Data(contentsOf: #require(store.url)), as: UTF8.self).contains(key))
+        snapshot.search = .init(terms: ["同步"], updatedAt: time.addingTimeInterval(0.25))
+        let write = auth(key, method: "POST", path: "/v1/sync", body: try JSONEncoder().encode(snapshot))
+        #expect(restored.handle(write).status == 200)
+        #expect(restored.currentLibrarySnapshot == snapshot)
+        restored.revokeDevice(id: phone)
+        #expect(restored.handle(auth(key, path: "/v1/sync")).status == 401)
+        #expect(restored.handle(request).status == 202)
+        restored.rejectPending(id: phone)
+        #expect(restored.handle(request).status == 403)
+        #expect(restored.pairedDevices.isEmpty)
+        #expect(restored.pendingDevices.isEmpty)
+        let afterRevoke = LANServerRequestHandler(requiresApproval: true, store: store)
+        #expect(afterRevoke.handle(auth(key, path: "/v1/media")).status == 401)
+    }
+
     @Test func syncMergesPerItemAndKeepsTombstones() throws {
         let handler = LANServerRequestHandler(store: .memory)
         let phone = try connect(handler, name: "同步 iPhone")
@@ -1043,7 +1098,7 @@ struct LANServerTests {
         #expect(model.sharedRoots.isEmpty)
         #expect(defaults.stringArray(forKey: "lanShareRoots")?.isEmpty == true)
         try await Task.sleep(for: .milliseconds(1_100))
-        #expect(!model.isEnabled)
+        #expect(model.isEnabled)
     }
 }
 #endif

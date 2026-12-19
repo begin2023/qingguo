@@ -30,6 +30,7 @@ struct WatchView: View {
 
     @ViewState private var ended = false
     @ViewState private var ready = false
+    @ViewState private var checkpoint = OnlinePlaybackCheckpoint()
     @ViewState private var upcoming: EpisodePreload?
     @AppStorage("preload") private var preload = true
     @ViewState private var buffering = false
@@ -74,7 +75,8 @@ struct WatchView: View {
                         let online = VideoControls.Online(seriesID: drama.id, preloadStatus: upcoming?.status ?? "",
                                                           definition: movie.definition, resolutions: available,
                                                           episodes: episodes, current: current,
-                                                          progress: library.progress(drama), select: select, quality: $quality)
+                                                          progress: library.progress(drama), select: select,
+                                                          resume: resumeTarget, quality: $quality)
                         VideoControls(player: player, attempt: request, automatic: automatic, online: online,
                                       previous: previous.map { episode in { select(episode) } },
                                       next: next.map { episode in { select(episode) } }, ended: $ended, mode: $mode,
@@ -166,7 +168,20 @@ struct WatchView: View {
                 "stalls": String(event.numberOfStalls), "bitrate": String(event.observedBitrate), "droppedFrames": String(event.numberOfDroppedVideoFrames)])
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in monitor() }
-        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in save() }
+        .task {
+            for await _ in Timer.publish(every: 5, on: .main, in: .common).autoconnect().values {
+                if player.timeControlStatus == .playing { save() }
+            }
+        }
+        .onReceive(player.publisher(for: \.timeControlStatus, options: [.new]).receive(on: RunLoop.main)) { state in
+            if state == .paused && player.timeControlStatus == .paused { save() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.timeJumpedNotification)
+            .receive(on: RunLoop.main)) { event in
+            guard let item = event.object as? AVPlayerItem, item === player.currentItem,
+                  player.timeControlStatus == .paused else { return }
+            save()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             stop()
             Diagnostics.flush()
@@ -293,11 +308,13 @@ struct WatchView: View {
         var stage = "episodes"
         Diagnostics.record("playback.start", attempt: attempt, ["series": drama.id, "quality": String(quality), "diskMB": String(disk)])
         do {
-            let record = library.progress(drama)
+            let opening = current == nil
             if current == nil {
-                let page = try await library.client.listEpisodes(drama.id)
+                let list = try await EpisodeList.all { cursor in
+                    try await library.client.listEpisodes(drama.id, options: .init(cursor: cursor))
+                }
                 try check(attempt)
-                episodes = page.items.sorted { $0.number < $1.number }
+                episodes = list
                 current = library.resumeEpisode(in: episodes, for: drama)
                 Diagnostics.record("episodes.loaded", attempt: attempt, ["count": String(episodes.count)])
             }
@@ -350,6 +367,11 @@ struct WatchView: View {
             }
             guard item.status == .readyToPlay else { throw item.error ?? PlayerError.invalidVideo }
             let duration = item.duration.seconds.isFinite ? item.duration.seconds : Double(length)
+            if opening, let latest = library.resumeEpisode(in: episodes, for: drama), latest.id != current.id {
+                switchEpisode(to: latest, automatically: false)
+                return
+            }
+            let record = library.progress(drama)
             if let record, record.episode == current.number, !record.completedEpisodes.contains(current.number),
                record.seconds > 1, record.seconds + 2 >= duration {
                 library.markCompleted(drama, episode: current.number, duration: duration)
@@ -419,13 +441,12 @@ struct WatchView: View {
     private func fail(_ error: Error, stage: String) {
         guard failure == nil else { return }
         Diagnostics.record("playback.failed", attempt: request, ["stage": stage, "seconds": String(player.currentTime().seconds)], error: error)
-        if ready, let current {
+        if ready, !ended, let current {
             let seconds = player.currentTime().seconds
             let position = seconds.isFinite && seconds > 0 ? seconds : lastPosition
             let duration = player.currentItem?.duration.seconds ?? Double(length)
             if position.isFinite && position > 0 {
-                library.record(drama, episode: current.number, seconds: position,
-                               duration: duration.isFinite ? duration : 0)
+                checkpoint.record(library, drama: drama, episode: current.number, seconds: position, duration: duration)
             }
             ready = false
         }
@@ -433,16 +454,14 @@ struct WatchView: View {
         failure = PlaybackFailure.message(for: error)
     }
 
+    private func resumeTarget() -> OnlinePlaybackCheckpoint.Resume? {
+        checkpoint.resume(library, drama: drama, episodes: episodes, current: current, seconds: player.currentTime().seconds)
+    }
+
     private func save() {
-        guard ready, let current, player.currentItem?.status == .readyToPlay else { return }
-        let seconds = player.currentTime().seconds
-        let duration = player.currentItem?.duration.seconds ?? Double(length)
-        let last = library.progress(drama)
-        if last?.episode == current.number, last?.seconds == seconds, last?.duration == duration { return }
-        if seconds.isFinite {
-            library.record(drama, episode: current.number, seconds: max(seconds, 0),
-                           duration: duration.isFinite ? duration : 0)
-        }
+        guard ready, !ended, let current, let item = player.currentItem, item.status == .readyToPlay else { return }
+        checkpoint.record(library, drama: drama, episode: current.number, seconds: player.currentTime().seconds,
+                          duration: item.duration.seconds)
     }
 
     private func discardPreload() {
@@ -455,6 +474,7 @@ struct WatchView: View {
             discardPreload()
         }
         save()
+        checkpoint = OnlinePlaybackCheckpoint()
         if movie != nil { Diagnostics.record("player.stop", attempt: request, ["seconds": String(player.currentTime().seconds)]) }
         player.pause()
         player.currentItem?.cancelPendingSeeks()

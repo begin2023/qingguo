@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import re
 import sys
+import uuid
 from urllib.parse import urlsplit
 
 
@@ -16,7 +17,7 @@ class PlayerFixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_DELETE(self):
-        if self.headers.get("Authorization") != "Bearer fixture":
+        if not self.authorized():
             self.respond({"error": "需要配对凭据"}, 401)
             return
         path = urlsplit(self.path).path
@@ -31,10 +32,35 @@ class PlayerFixture(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def authorized(self):
+        return session.get("approved") and self.headers.get("Authorization") == session.get("authorization")
+
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         if self.path == "/v1/connect":
-            self.respond({"device": {"id": "sim", "name": "Simulator", "pairedAt": timestamp}, "token": "fixture"})
+            auth = self.headers.get("Authorization")
+            if not auth or data.get("trustID") != trust_id or session.setdefault("authorization", auth) != auth:
+                self.respond({"error": "设备不匹配"}, 403)
+                return
+            session["requests"] += 1
+            if trust and session["requests"] < 5:
+                self.respond({"confirmation": "5732"}, 202)
+                return
+            session["approved"] = True
+            self.send_response(204)
+            self.end_headers()
+        elif not self.authorized():
+            self.respond({"error": "未授权"}, 401)
+        elif self.path == "/v1/sync":
+            if trust:
+                drama = dict(id="demo-online", title="接力测试", count=6, score="", synopsis="", cover="")
+                record = dict(drama=drama, episode=3, seconds=21, duration=90, updatedAt=812345678.75)
+                data["history"] = [dict(id=drama["id"], value=record, updatedAt=record["updatedAt"])]
+            self.respond({"revision": 1, "snapshot": data})
+        elif self.path == "/v1/playback":
+            self.log_message("playing=%s", data["playing"])
+            self.send_response(204)
+            self.end_headers()
         elif self.path == "/v1/progress":
             media_id = data["mediaID"]
             revision = records.get(media_id, {}).get("revision", 0)
@@ -54,7 +80,9 @@ class PlayerFixture(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/v1/info":
-            self.respond({"name": "Test Mac", "protocolVersion": 1, "requiresPairing": False, "directConnect": True})
+            self.respond({"name": "测试 Mac", "protocolVersion": 3, "trustID": trust_id})
+        elif not self.authorized() and urlsplit(self.path).query != "token=" + str(session.get("authorization", ""))[7:]:
+            self.respond({"error": "未授权"}, 401)
         elif path == "/v1/media":
             items = [
                 {"id": "demo", "name": "Demo.mp4", "relativePath": "Demo.mp4",
@@ -62,7 +90,7 @@ class PlayerFixture(BaseHTTPRequestHandler):
                 {"id": "demo-2", "name": "Demo-2.mp4", "relativePath": "Demo-2.mp4",
                  "size": len(clip), "modifiedAt": timestamp},
             ]
-            self.respond({"items": [item for item in items if item["id"] not in deleted]})
+            self.respond({"items": [] if trust else [item for item in items if item["id"] not in deleted]})
         elif path == "/v1/progress":
             previous = records.get("demo")
             if handoff and previous and previous["updatedBy"] == "sim" and previous["seconds"] < 35:
@@ -104,6 +132,9 @@ def mac_record(media_id, revision, seconds):
 if __name__ == "__main__":
     timestamp = "2026-01-01T00:00:00Z"
     handoff = "--handoff" in sys.argv[2:]
+    trust = "--trust" in sys.argv[2:]
+    trust_id = str(uuid.uuid4())
+    session = {"requests": 0}
     records = {}
     deleted = set()
     clip = Path(sys.argv[1]).read_bytes()

@@ -8,17 +8,24 @@ struct LANShareView: View {
     @ViewState private var choosingRoots = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            header
-            sharingCard
-            rootsSection
-            devicesSection
-            privacyNote
+        VStack(alignment: .leading, spacing: 0) {
+            header.padding(.horizontal, 24).padding(.vertical, 18)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    sharingCard
+                    ForEach(model.pendingDevices) { device in
+                        LANTrustRequest(model: model, device: device)
+                    }
+                    devicesSection
+                    rootsSection
+                }
+                .padding(.horizontal, 24).padding(.bottom, 12)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            privacyNote.padding(.horizontal, 24).padding(.vertical, 16)
         }
         .font(.system(size: 14, weight: .medium))
-        .padding(.horizontal, 24).padding(.vertical, 20)
-        .frame(width: 560)
-        .frame(minHeight: 610, alignment: .topLeading)
+        .frame(width: 560, height: 534)
         .background(scheme == .dark ? Color.canvas : Color(white: 0.962))
         .preferredColorScheme(nil)
         .buttonStyle(.plain).tint(.coral)
@@ -35,7 +42,7 @@ struct LANShareView: View {
             Image(systemName: "wifi").font(.title2).foregroundStyle(Color.coral)
             VStack(alignment: .leading, spacing: 2) {
                 Text("局域网共享").font(.system(size: 22, weight: .bold))
-                Text("让同一局域网内的 iPhone 直接发现并连接这台 Mac")
+                Text("信任一次，之后在同一局域网内自动同步观看进度、收藏和搜索历史")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -56,24 +63,13 @@ struct LANShareView: View {
                 Spacer()
                 Toggle("", isOn: Binding(get: { model.isEnabled }, set: { model.setEnabled($0) }))
                     .labelsHidden()
-                    .disabled(model.busy || (!model.isEnabled && model.sharedRoots.isEmpty))
+                    .toggleStyle(.switch)
+                    .disabled(model.busy)
                     .accessibilityLabel("局域网共享")
             }
-            if model.isEnabled {
-                Divider()
-                Label("无需配对码。手机打开「来自 Mac」后会直接连接；只有下面明确添加的内容可见。手机连接后可左滑永久删除共享视频，原文件不会进入废纸篓。",
-                      systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange)
-                if let message = model.errorMessage {
-                    Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-            } else if case let .failed(message) = model.phase {
+            if let message = model.errorMessage {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
-            } else if model.sharedRoots.isEmpty {
-                Label("先添加一个允许手机访问的文件夹或视频，再开启共享。", systemImage: "info.circle")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(16)
@@ -90,16 +86,28 @@ struct LANShareView: View {
     }
 
     private var statusDetail: String {
-        if case let .failed(message) = model.phase { return message }
-        guard model.isEnabled else { return "默认关闭，只允许你在下面明确添加的内容" }
-        if model.sharedMediaCount > 0 { return "已共享 \(model.sharedMediaCount) 个视频 · 仅限当前局域网" }
-        return "正在统计共享内容 · 仅限当前局域网"
+        guard model.isEnabled else { return "自动同步和视频共享已暂停，信任的设备和共享列表会保留" }
+        return "已信任 \(model.devices.count) 台设备 · 已共享 \(model.sharedMediaCount) 个视频"
+    }
+
+    private func emptyRow(_ title: String, detail: String, icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.title2).foregroundStyle(.secondary).frame(width: 26)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 14, weight: .semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(scheme == .dark ? Color.white.opacity(0.055) : .white, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var rootsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("允许访问的内容", systemImage: "folder.fill")
+                Label("共享的视频", systemImage: "folder.fill")
                     .font(.system(size: 15, weight: .bold))
                 Spacer()
                 Button("添加文件夹或视频…") { chooseRoots() }
@@ -107,11 +115,8 @@ struct LANShareView: View {
                     .disabled(model.busy)
             }
             if model.sharedRoots.isEmpty {
-                ContentUnavailableView("还没有共享内容", systemImage: "folder.badge.plus",
-                                       description: Text("默认不共享任何文件。添加后，手机只能看到这些文件夹或视频。"))
-                    .frame(maxWidth: .infinity, minHeight: 100)
-                    .background(scheme == .dark ? Color.white.opacity(0.04) : .white,
-                                in: RoundedRectangle(cornerRadius: 14))
+                emptyRow("还没有共享视频", detail: "不添加视频也能同步个人记录。手机只能访问这里选中的内容。",
+                         icon: "folder.badge.plus")
             } else {
                 VStack(spacing: 0) {
                     ForEach(model.sharedRoots, id: \.path) { url in
@@ -145,27 +150,25 @@ struct LANShareView: View {
 
     private var devicesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("已连接的设备", systemImage: "iphone")
+            Label("已信任的设备", systemImage: "iphone")
                 .font(.system(size: 15, weight: .bold))
             if model.devices.isEmpty {
-                ContentUnavailableView("还没有连接过手机", systemImage: "iphone.slash",
-                                       description: Text("开启共享后，在 iPhone 轻果的「本地」页打开「来自 Mac」，发现后会直接连接。"))
-                    .frame(maxWidth: .infinity, minHeight: 100)
-                    .background(scheme == .dark ? Color.white.opacity(0.04) : .white,
-                                in: RoundedRectangle(cornerRadius: 14))
+                emptyRow("还没有信任的设备", detail: "开启共享后，在 iPhone 轻果的「本地 → 来自 Mac」中选择这台 Mac。",
+                         icon: "iphone.and.arrow.forward")
             } else {
                 VStack(spacing: 0) {
                     ForEach(model.devices) { device in
                         HStack(spacing: 10) {
                             Image(systemName: "iphone").foregroundStyle(.green)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(device.name).lineLimit(1)
-                                Text("最近连接于 \(device.pairedAt.formatted(date: .abbreviated, time: .shortened))")
+                                Text(device.name).lineLimit(1).truncationMode(.middle)
+                                Text("信任于 \(device.pairedAt.formatted(date: .abbreviated, time: .shortened))")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("断开") { model.revoke(device) }
-                                .buttonStyle(.appSecondary).disabled(model.busy)
+                            Button("移除信任") { model.revoke(device) }
+                                .buttonStyle(.appSecondary).disabled(model.busy).fixedSize()
+                                .help("立即断开连接，再次连接时需要重新信任")
                         }
                         .padding(.horizontal, 12).frame(height: 52)
                         if device.id != model.devices.last?.id { Divider().padding(.leading, 42) }
@@ -179,9 +182,9 @@ struct LANShareView: View {
 
     private var privacyNote: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("手机只能看到你在 Mac 上明确添加的内容，不能浏览其他目录。连接后可永久删除这些共享视频：删除会直接移除 Mac 原文件，不进入废纸篓，也无法恢复。",
+            Label("已信任的手机可永久删除共享视频。Mac 上的原文件不会进入废纸篓。",
                   systemImage: "lock.shield")
-            Label("共享期间可以关闭屏幕或锁定 Mac，轻果会保持网络服务并阻止自动睡眠。合盖或手动让 Mac 进入睡眠会断开连接。",
+            Label("手机播放共享视频时，Mac 可息屏但不会自动睡眠。闲置时允许睡眠，睡眠期间无法连接。",
                   systemImage: "moon.zzz")
         }
         .font(.caption).foregroundStyle(.secondary)
@@ -201,28 +204,91 @@ struct LANShareView: View {
     }
 }
 
+private struct LANTrustRequest: View {
+    let model: LANShareModel
+    let device: LANSharePendingDevice
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "iphone").font(.title2).foregroundStyle(Color.coral)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Text(device.name).lineLimit(1).truncationMode(.middle)
+                    Text("请求连接").fixedSize()
+                    if let confirmation = device.confirmation {
+                        Text(confirmation).monospacedDigit().tracking(1.5)
+                            .foregroundStyle(Color.coral)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.coral.opacity(0.1), in: Capsule())
+                            .fixedSize()
+                    }
+                }
+                .font(.system(size: 15, weight: .semibold))
+                if device.confirmation != nil {
+                    Text("核对手机上的数字后点击信任，无需输入。")
+                }
+                Text("信任后可同步个人记录、播放和永久删除共享视频。")
+            }
+            .font(.caption)
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("拒绝") { model.reject(device) }
+                .buttonStyle(.appSecondary).fixedSize()
+            Button {
+                model.approve(device)
+            } label: {
+                Text("信任").font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 14).frame(height: 34)
+                    .foregroundStyle(.white).background(Color.coral, in: Capsule())
+            }
+            .buttonStyle(HoverStyle()).fixedSize()
+        }
+        .disabled(model.busy)
+        .padding(14)
+        .background(scheme == .dark ? Color(white: 0.15) : .white, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.coral.opacity(0.4)) }
+    }
+}
+
+struct LANTrustRequestBanner: View {
+    let model: LANShareModel
+
+    var body: some View {
+        if !model.showingSettings, let device = model.pendingDevices.first {
+            LANTrustRequest(model: model, device: device)
+                .id(device.id)
+                .frame(width: 520)
+                .shadow(color: .black.opacity(0.16), radius: 16, y: 4)
+                .padding(.top, 18)
+        }
+    }
+}
+
 /// A compact entry point intended for the local media toolbar. The full
 /// sheet is presented only after the user chooses to manage sharing.
 struct LANShareButton: View {
     @Bindable var model: LANShareModel
-    @ViewState private var showing = false
 
     var body: some View {
+        let pending = !model.pendingDevices.isEmpty
+        let title = model.isEnabled ? "共享中" : "共享"
+        let icon = model.isEnabled ? "wifi.circle.fill" : "wifi.circle"
+        let foreground = model.isEnabled ? Color.coral : Color.primary.opacity(0.78)
+        let background = model.isEnabled ? Color.coral.opacity(0.11) : Color.primary.opacity(0.07)
         Button {
-            showing = true
+            model.showingSettings = true
         } label: {
-            Label(model.isEnabled ? "共享中" : "共享",
-                  systemImage: model.isEnabled ? "wifi.circle.fill" : "wifi.circle")
+            Label(pending ? "待信任" : title, systemImage: pending ? "iphone" : icon)
                 .font(.system(size: 13, weight: .semibold))
                 .padding(.horizontal, 11).frame(height: 34)
-                .foregroundStyle(model.isEnabled ? Color.coral : Color.primary.opacity(0.78))
-                .background((model.isEnabled ? Color.coral.opacity(0.11) : Color.primary.opacity(0.07)),
-                            in: Capsule())
+                .foregroundStyle(pending ? Color.white : foreground)
+                .background(pending ? Color.coral : background, in: Capsule())
         }
         .buttonStyle(HoverStyle())
         .help("管理 Mac 与 iPhone 的局域网连接")
         .accessibilityLabel("局域网共享")
-        .sheet(isPresented: $showing) {
+        .sheet(isPresented: $model.showingSettings) {
             LANShareView(model: model)
         }
     }

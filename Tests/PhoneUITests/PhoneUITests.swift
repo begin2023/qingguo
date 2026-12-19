@@ -18,6 +18,9 @@ final class PhoneUITests: XCTestCase {
         if localFiles { arguments.append("-GuoguoUITestLocalFiles") }
         if lanSync { arguments.append("-GuoguoUITestLAN") }
         if let fixturePort { app.launchEnvironment["GUOGUO_LAN_TEST_PORT"] = String(fixturePort) }
+        if lanSync, let id = ProcessInfo.processInfo.environment["GUOGUO_LAN_TEST_SERVER_ID"] {
+            app.launchEnvironment["GUOGUO_LAN_TEST_SERVER_ID"] = id
+        }
         app.launchArguments = arguments
         app.launch()
         return app
@@ -808,6 +811,57 @@ final class PhoneUITests: XCTestCase {
         capture("remote-after-delete")
     }
 
+    @MainActor func testTrustAndAutomaticSyncWithoutVideos() throws {
+        guard let value = ProcessInfo.processInfo.environment["GUOGUO_TRUST_TEST_PORT"],
+              let port = UInt16(value), port > 0 else { throw XCTSkip("需要一次信任测试服务") }
+        let app = launch(lanSync: true, fixturePort: port)
+        app.tabBars.buttons["本地"].tap()
+        app.buttons["localFromMac"].tap()
+        let server = app.buttons["lanServerRow"].firstMatch
+        XCTAssertTrue(server.waitForExistence(timeout: 8))
+        capture("trust-new")
+        server.tap()
+        XCTAssertTrue(app.staticTexts["lanConfirmation"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.staticTexts["lanConfirmation"].label, "5732")
+        capture("trust-waiting")
+        XCTAssertTrue(app.staticTexts["Mac 上没有共享视频"].waitForExistence(timeout: 10))
+        let sync = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "最近同步")).firstMatch
+        XCTAssertTrue(sync.waitForExistence(timeout: 5))
+        capture("trust-empty")
+        app.terminate()
+        let relaunched = launch(lanSync: true, fixturePort: port)
+        relaunched.tabBars.buttons["我的"].tap()
+        let row = relaunched.buttons["historyRow"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.label.contains("接力测试"))
+        capture("trust-automatic-sync")
+    }
+
+    @MainActor func testTrustedMacRelaunchWhenConfigured() throws {
+        guard ProcessInfo.processInfo.environment["GUOGUO_LAN_TEST_SERVER_ID"] != nil else {
+            throw XCTSkip("需要临时 Mac 共享实例和样片")
+        }
+        let app = launch(lanSync: true)
+        app.tabBars.buttons["本地"].tap()
+        app.buttons["localFromMac"].tap()
+        let first = app.buttons["lanMediaRow"].firstMatch
+        if !first.waitForExistence(timeout: 3) {
+            let nearby = app.buttons["lanServerRow"].firstMatch
+            XCTAssertTrue(nearby.waitForExistence(timeout: 12))
+            nearby.tap()
+            XCTAssertTrue(app.staticTexts["lanConfirmation"].waitForExistence(timeout: 8))
+            capture("native-waiting")
+        }
+        XCTAssertTrue(first.waitForExistence(timeout: 100))
+        XCTAssertEqual(app.buttons.matching(identifier: "lanMediaRow").count, 6)
+        capture("native-connected")
+        let disconnected = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "正在查找")).firstMatch
+        XCTAssertTrue(disconnected.waitForExistence(timeout: 100), "请重启临时 Mac 实例")
+        XCTAssertTrue(first.waitForExistence(timeout: 90), "端口变化后没有自动连接")
+        XCTAssertFalse(app.staticTexts["lanConfirmation"].exists)
+        capture("native-reconnected")
+    }
+
     @MainActor func testLANRemotePlaybackWhenConfigured() throws {
         guard ProcessInfo.processInfo.environment["GUOGUO_LAN_DIRECT_CONNECT"] == "1" else {
             throw XCTSkip("需要先启动 Mac 局域网共享，并设置 GUOGUO_LAN_DIRECT_CONNECT=1")
@@ -818,11 +872,11 @@ final class PhoneUITests: XCTestCase {
         app.buttons["localFromMac"].tap()
         XCTAssertTrue(app.navigationBars["来自 Mac"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["lanPairingCode"].exists, "界面不应再要求配对码")
-        XCTAssertFalse(app.buttons["lanConnect"].exists, "界面不应再要求手动确认配对")
+        XCTAssertFalse(app.buttons["lanConnect"].exists)
         let server = app.buttons["lanServerRow"].firstMatch
         if server.waitForExistence(timeout: 3) { server.tap() }
         let media = app.buttons["lanMediaRow"].firstMatch
-        XCTAssertTrue(media.waitForExistence(timeout: 30), "没有自动发现并直接连接 Mac")
+        XCTAssertTrue(media.waitForExistence(timeout: 90), "请在 Mac 轻果中确认首次信任请求")
         capture("lan-media-list")
         media.tap()
         XCTAssertTrue(app.buttons["关闭"].waitForExistence(timeout: 10))

@@ -20,6 +20,7 @@ final class PhonePlayback {
     private var durationHint = 0
     private var ended = false
     private var active = true
+    private var checkpoint = OnlinePlaybackCheckpoint()
 
     var next: Episode? {
         guard let current else { return nil }
@@ -37,6 +38,12 @@ final class PhonePlayback {
     }
 
     func play(_ target: Episode? = nil, quality: Int, diskMB: Int, rate: PlaybackRate, paused: Bool = false) async throws {
+        if let latest = try await prepare(target, quality: quality, diskMB: diskMB, rate: rate, paused: paused) {
+            _ = try await prepare(latest, quality: quality, diskMB: diskMB, rate: rate, paused: paused)
+        }
+    }
+
+    private func prepare(_ target: Episode?, quality: Int, diskMB: Int, rate: PlaybackRate, paused: Bool) async throws -> Episode? {
         try Task.checkCancellation()
         if let target, !target.playable || !episodes.contains(where: { $0.id == target.id }) {
             throw PlayerError.unavailable
@@ -100,6 +107,9 @@ final class PhonePlayback {
                 try check(id)
             }
             guard item.status == .readyToPlay else { throw item.error ?? PlayerError.invalidVideo }
+            if target == nil, let latest = library.resumeEpisode(in: episodes, for: drama), latest.id != episode.id {
+                return latest
+            }
             if let record = library.progress(drama), record.episode == episode.number,
                !record.completedEpisodes.contains(episode.number), record.seconds > 1,
                duration <= 0 || record.seconds + 2 < duration {
@@ -110,6 +120,8 @@ final class PhonePlayback {
             player.applyPlaybackRate(rate)
             ready = true
             if active && !paused { player.play() }
+            else { save() }
+            return nil
         } catch {
             // A replaced task can still receive a network failure after the new
             // episode has started. It no longer owns the player or error UI.
@@ -145,13 +157,16 @@ final class PhonePlayback {
         upcoming = nil
     }
 
+    func resumeTarget() -> OnlinePlaybackCheckpoint.Resume? {
+        checkpoint.resume(library, drama: drama, episodes: episodes, current: current, seconds: player.currentTime().seconds)
+    }
+
     func save() {
         guard ready, let current, player.currentItem?.status == .readyToPlay else { return }
         let seconds = player.currentTime().seconds
-        guard seconds.isFinite, seconds > 0 else { return }
         if ended && duration > 0 && seconds + 2 >= duration { return }
         ended = false
-        library.record(drama, episode: current.number, seconds: seconds, duration: duration)
+        checkpoint.record(library, drama: drama, episode: current.number, seconds: seconds, duration: duration)
     }
 
     func finished(_ item: AVPlayerItem, autoplay: Bool) -> Episode? {
@@ -179,6 +194,7 @@ final class PhonePlayback {
     private func releaseMovie() {
         player.pause()
         save()
+        checkpoint = OnlinePlaybackCheckpoint()
         player.currentItem?.cancelPendingSeeks()
         player.replaceCurrentItem(with: nil)
         movie?.removeTemporaryFile(attempt: request)

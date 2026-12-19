@@ -20,6 +20,7 @@ struct LANServerPendingDevice: Codable, Equatable, Sendable {
     let id: String
     let name: String
     let requestedAt: Date
+    let confirmation: String?
 }
 
 struct LANServerProgress: Codable, Equatable, Sendable {
@@ -104,6 +105,7 @@ struct LANServerStore: Sendable {
         var progress: [LANServerProgress]
         var librarySnapshot: LibrarySyncSnapshot?
         var libraryRevision: Int?
+        var trustID: String?
     }
 
     struct StoredDevice: Codable, Sendable {
@@ -189,9 +191,11 @@ struct LANServerStore: Sendable {
 final class LANServerRequestHandler: @unchecked Sendable {
     private let lock = NSLock()
     private var roots: [URL]
+    private var indexedMedia: Set<String> = []
+    private let trustID: String
     private var devices: [String: (device: LANServerDevice, tokenHash: String)] = [:]
     private var pending: [String: PendingPairing] = [:]
-    private var approvalRequired: Bool
+    private let approvalRequired: Bool
     private var progress: [String: LANServerProgress] = [:]
     private var librarySnapshot = LibrarySyncSnapshot.empty
     private var libraryRevision = 0
@@ -200,6 +204,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
     private var progressDidChange: (@Sendable (String, LANServerProgress) -> Void)?
     private var libraryDidChange: (@Sendable (LibrarySyncSnapshot) -> Void)?
     private var mediaDidDelete: (@Sendable (String, URL) -> Void)?
+    private var playbackDidChange: (@Sendable (String, String, Bool) -> Void)?
     private var pairingCode: String?
     private var pairingExpiresAt: Date?
     private var pairingFailures = 0
@@ -216,14 +221,17 @@ final class LANServerRequestHandler: @unchecked Sendable {
     ) {
         self.store = store
         let saved = store.load()
+        trustID = saved?.trustID ?? UUID().uuidString
         self.roots = roots.isEmpty
             ? (saved?.roots.map { URL(filePath: $0, directoryHint: .notDirectory) } ?? [])
                 .map(Self.canonicalRoot)
             : roots.map(Self.canonicalRoot)
         if let saved {
-            devices = Dictionary(uniqueKeysWithValues: saved.devices.map {
-                ($0.device.id, (device: $0.device, tokenHash: $0.tokenHash))
-            })
+            if !requiresApproval || saved.trustID != nil {
+                for entry in saved.devices {
+                    devices[entry.device.id] = (entry.device, entry.tokenHash)
+                }
+            }
             progress = Dictionary(uniqueKeysWithValues: saved.progress.map {
                 ($0.mediaID, $0)
             })
@@ -233,10 +241,11 @@ final class LANServerRequestHandler: @unchecked Sendable {
         self.deviceName = deviceName
         self.approvalRequired = requiresApproval
         self.progressDidChange = progressDidChange
-        if !roots.isEmpty { persistLocked() }
+        if !roots.isEmpty || (requiresApproval && saved?.trustID == nil) { persistLocked() }
     }
 
-    func replaceRoots(_ roots: [URL]) {
+    @discardableResult
+    func replaceRoots(_ roots: [URL]) -> Set<String> {
         let canonical = roots.map(Self.canonicalRoot)
         lock.withLock {
             self.roots = canonical
@@ -249,6 +258,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
             progress = filtered
             persistLocked()
         }
+        return valid
     }
 
     /// Generates a new short-lived code and invalidates any previous code.
@@ -286,28 +296,41 @@ final class LANServerRequestHandler: @unchecked Sendable {
         mediaIndex().count
     }
 
+    var indexedMediaCount: Int {
+        lock.withLock { indexedMedia.count }
+    }
+
+    func isSharedMedia(_ id: String) -> Bool {
+        lock.withLock { indexedMedia.contains(id) }
+    }
+
     var pendingDevices: [LANServerPendingDevice] {
         lock.withLock {
             prunePending(now: .now)
             return pending.values.filter { $0.state == .pending }
-                .map { LANServerPendingDevice(id: $0.device.id, name: $0.device.name, requestedAt: $0.requestedAt) }
+                .map { entry in
+                    LANServerPendingDevice(id: entry.device.id, name: entry.device.name,
+                                           requestedAt: entry.requestedAt, confirmation: entry.confirmation)
+                }
                 .sorted { $0.requestedAt < $1.requestedAt }
         }
     }
 
-    func setApprovalRequired(_ required: Bool) {
-        lock.withLock { approvalRequired = required }
-    }
-
-    /// Approves a phone waiting after a valid pairing code and returns the
-    /// device credential once. The phone obtains it by polling its opaque
-    /// request token; the Mac UI never needs to display the long-lived token.
     @discardableResult
     func approvePending(id: String, now: Date = .now) -> (device: LANServerDevice, token: String)? {
         lock.withLock {
             prunePending(now: now)
             guard var entry = pending[id], entry.state == .pending else { return nil }
             let device = LANServerDevice(id: id, name: entry.device.name, pairedAt: now)
+            if let hash = entry.requestKeyHash {
+                devices[id] = (device, hash)
+                guard persistLocked() else {
+                    devices.removeValue(forKey: id)
+                    return nil
+                }
+                pending.removeValue(forKey: id)
+                return (device, "")
+            }
             let token = LANServerRandom.token()
             devices[device.id] = (device, Self.tokenHash(token))
             entry.state = .approved
@@ -341,6 +364,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
 
     func revokeDevice(id: String) {
         lock.withLock {
+            pending.removeValue(forKey: id)
             _ = devices.removeValue(forKey: id)
             persistLocked()
         }
@@ -348,6 +372,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
 
     func revokeAllDevices() {
         lock.withLock {
+            pending.removeAll()
             devices.removeAll()
             persistLocked()
         }
@@ -365,6 +390,14 @@ final class LANServerRequestHandler: @unchecked Sendable {
         lock.withLock { mediaDidDelete = callback }
     }
 
+    func setPlaybackDidChange(_ callback: (@Sendable (String, String, Bool) -> Void)?) {
+        lock.withLock { playbackDidChange = callback }
+    }
+
+    func clearPendingRequests() {
+        lock.withLock { pending.removeAll() }
+    }
+
     var currentLibrarySnapshot: LibrarySyncSnapshot {
         lock.withLock { librarySnapshot }
     }
@@ -374,15 +407,14 @@ final class LANServerRequestHandler: @unchecked Sendable {
     /// reconnecting with an older local copy.
     @discardableResult
     func mergeLibrary(_ incoming: LibrarySyncSnapshot, now: Date = .now) -> LibrarySyncSnapshot {
-        let merged: LibrarySyncSnapshot = lock.withLock {
+        let (merged, callback) = lock.withLock { () -> (LibrarySyncSnapshot, (@Sendable (LibrarySyncSnapshot) -> Void)?) in
             let next = librarySnapshot.merged(with: incoming)
-            guard next != librarySnapshot else { return librarySnapshot }
+            guard next != librarySnapshot else { return (librarySnapshot, nil) }
             librarySnapshot = next
             libraryRevision += 1
             persistLocked()
-            return next
+            return (next, libraryDidChange)
         }
-        let callback = lock.withLock { libraryDidChange }
         callback?(merged)
         return merged
     }
@@ -468,9 +500,10 @@ final class LANServerRequestHandler: @unchecked Sendable {
         if path == "/v1/info", request.method == "GET" {
             return Self.json(200, InfoResponse(
                 name: deviceName,
-                protocolVersion: 2,
-                requiresPairing: false,
-                directConnect: true
+                protocolVersion: approvalRequired ? 3 : 2,
+                requiresPairing: approvalRequired,
+                directConnect: !approvalRequired,
+                trustID: approvalRequired ? trustID : nil
             ))
         }
         if path == "/v1/connect" {
@@ -524,6 +557,9 @@ final class LANServerRequestHandler: @unchecked Sendable {
             return Self.error(401, "需要配对凭据")
         }
         var response = await streamPrepared(mediaID: mediaID, request: request)
+        guard response.fileURL == nil || lock.withLock({ devices[device.id] != nil && indexedMedia.contains(mediaID) }) else {
+            return Self.error(403, "已取消对该视频的访问权限")
+        }
         response.deviceID = device.id
         return response
     }
@@ -537,6 +573,18 @@ final class LANServerRequestHandler: @unchecked Sendable {
     ) -> LANServerResponse {
         if path == "/v1/media", request.method == "GET" {
             return mediaList()
+        }
+        if path == "/v1/playback", request.method == "POST" {
+            guard request.body.count <= 1024,
+                  let update = try? JSONDecoder().decode(PlaybackUpdate.self, from: request.body) else {
+                return Self.error(400, "播放状态无效")
+            }
+            if update.playing && !lock.withLock({ indexedMedia.contains(update.mediaID) }) {
+                return Self.error(404, "视频不存在或已取消共享")
+            }
+            let callback = lock.withLock { playbackDidChange }
+            callback?(device.id, update.mediaID, update.playing)
+            return LANServerResponse(status: 204)
         }
         if components.count == 3, components[0] == "v1", components[1] == "media" {
             switch request.method {
@@ -657,10 +705,45 @@ final class LANServerRequestHandler: @unchecked Sendable {
               let body = try? JSONDecoder().decode(ConnectRequest.self, from: request.body) else {
             return Self.error(400, "连接信息无效")
         }
-        let name = body.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = body.deviceName.components(separatedBy: .controlCharacters)
+            .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 80 else { return Self.error(400, "设备名称无效") }
         let requestedID = body.deviceID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let requested = requestedID.flatMap(UUID.init(uuidString:))
+        if approvalRequired {
+            guard let id = requested?.uuidString,
+                  let header = request.headers["authorization"], header.hasPrefix("Bearer "),
+                  header.utf8.count == 79, body.trustID == trustID else {
+                return Self.error(403, "请更新 iPhone 轻果，在「来自 Mac」中申请信任。")
+            }
+            let keyHash = Self.tokenHash(String(header.dropFirst(7)))
+            return lock.withLock {
+                prunePending(now: now)
+                if let known = devices[id] {
+                    guard constantTimeEqual(known.tokenHash, keyHash) else {
+                        return Self.error(403, "此设备的凭据不匹配，请在 Mac 移除旧信任后重试。")
+                    }
+                    return LANServerResponse(status: 204)
+                }
+                if let entry = pending[id] {
+                    guard entry.requestKeyHash == keyHash, let confirmation = entry.confirmation else {
+                        return Self.error(409, "已有连接请求正在等待确认。")
+                    }
+                    guard entry.state == .pending else {
+                        pending.removeValue(forKey: id)
+                        return Self.error(403, "Mac 已拒绝此次信任请求。")
+                    }
+                    return Self.json(202, TrustResponse(confirmation: confirmation))
+                }
+                guard pending.count < 12 else { return Self.error(429, "请稍后重试。") }
+                let confirmation = String(format: "%04d", Int.random(in: 0...9999))
+                let device = LANServerDevice(id: id, name: name, pairedAt: now)
+                pending[id] = PendingPairing(device: device, requestedAt: now, pollToken: "",
+                                             state: .pending, token: nil,
+                                             requestKeyHash: keyHash, confirmation: confirmation)
+                return Self.json(202, TrustResponse(confirmation: confirmation))
+            }
+        }
         let result: (device: LANServerDevice, token: String) = lock.withLock {
             let id = requested?.uuidString ?? UUID().uuidString
             let device = LANServerDevice(id: id, name: name, pairedAt: now)
@@ -679,6 +762,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
         let response: LANServerResponse = lock.withLock {
             prunePending(now: now)
             guard let entry = pending[body.requestID],
+                  entry.requestKeyHash == nil,
                   constantTimeEqual(entry.pollToken, body.pollToken) else {
                 return Self.error(403, "配对请求无效")
             }
@@ -696,8 +780,9 @@ final class LANServerRequestHandler: @unchecked Sendable {
     }
 
     private func prunePending(now: Date) {
-        let cutoff = now.addingTimeInterval(-10 * 60)
-        pending = pending.filter { $0.value.requestedAt > cutoff }
+        pending = pending.filter { _, entry in
+            now.timeIntervalSince(entry.requestedAt) < (entry.requestKeyHash == nil ? 600 : 120)
+        }
     }
 
     private func authorizedDevice(_ request: LANServerRequest) -> LANServerDevice? {
@@ -755,6 +840,9 @@ final class LANServerRequestHandler: @unchecked Sendable {
                 guard let canonical = canonicalFile(candidate), isInsideAllowedRoot(canonical, roots: roots) else { continue }
                 if let media = media(for: canonical, roots: roots) { result[media.id] = media }
             }
+        }
+        lock.withLock {
+            if self.roots == roots { indexedMedia = Set(result.keys) }
         }
         return result
     }
@@ -887,6 +975,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
     ) -> (@Sendable (String, URL) -> Void)? {
         lock.withLock {
             roots.removeAll { $0.standardizedFileURL.path == file.path }
+            indexedMedia.remove(mediaID)
             progress.removeValue(forKey: mediaID)
             persistLocked()
             return mediaDidDelete
@@ -976,12 +1065,20 @@ final class LANServerRequestHandler: @unchecked Sendable {
 
     private func libraryResponse() -> LANServerResponse {
         let (revision, snapshot) = lock.withLock { (libraryRevision, librarySnapshot) }
-        return Self.json(200, LibrarySyncResponse(revision: revision, snapshot: snapshot))
+        return libraryResponse(revision: revision, snapshot: snapshot)
+    }
+
+    private func libraryResponse(revision: Int, snapshot: LibrarySyncSnapshot) -> LANServerResponse {
+        let response = LibrarySyncResponse(revision: revision, snapshot: snapshot)
+        if !approvalRequired { return Self.json(200, response) }
+        guard let data = try? JSONEncoder().encode(response) else { return Self.error(500, "无法读取同步数据") }
+        return LANServerResponse(status: 200, headers: ["Content-Type": "application/json"], body: data)
     }
 
     private func updateLibrary(_ request: LANServerRequest) -> LANServerResponse {
+        let decoder = approvalRequired ? JSONDecoder() : JSONDecoder.lanServer
         guard request.body.count <= 4 * 1_024 * 1_024,
-              let incoming = try? JSONDecoder.lanServer.decode(
+              let incoming = try? decoder.decode(
                 LibrarySyncSnapshot.self,
                 from: request.body
               ) else {
@@ -989,7 +1086,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
         }
         let merged = mergeLibrary(incoming)
         let revision = lock.withLock { libraryRevision }
-        return Self.json(200, LibrarySyncResponse(revision: revision, snapshot: merged))
+        return libraryResponse(revision: revision, snapshot: merged)
     }
 
     private func isInsideAllowedRoot(_ url: URL, roots: [URL]) -> Bool {
@@ -1000,7 +1097,8 @@ final class LANServerRequestHandler: @unchecked Sendable {
         }
     }
 
-    private func persistLocked() {
+    @discardableResult
+    private func persistLocked() -> Bool {
         let state = LANServerStore.State(
             roots: roots.map(\.path).sorted(),
             devices: devices.values
@@ -1008,9 +1106,10 @@ final class LANServerRequestHandler: @unchecked Sendable {
                 .sorted { $0.device.id < $1.device.id },
             progress: progress.values.sorted { $0.mediaID < $1.mediaID },
             librarySnapshot: librarySnapshot,
-            libraryRevision: libraryRevision
+            libraryRevision: libraryRevision,
+            trustID: approvalRequired ? trustID : nil
         )
-        _ = store.save(state)
+        return store.save(state)
     }
 
     private static func tokenHash(_ token: String) -> String {
@@ -1132,6 +1231,16 @@ private struct PairRequest: Decodable {
 private struct ConnectRequest: Decodable {
     let deviceName: String
     let deviceID: String?
+    let trustID: String?
+}
+
+private struct TrustResponse: Codable {
+    let confirmation: String
+}
+
+private struct PlaybackUpdate: Decodable {
+    let mediaID: String
+    let playing: Bool
 }
 
 private struct PendingPairing {
@@ -1144,6 +1253,8 @@ private struct PendingPairing {
     let pollToken: String
     var state: State
     var token: String?
+    var requestKeyHash: String?
+    var confirmation: String?
 }
 
 private struct PairResponse: Encodable {
@@ -1171,6 +1282,7 @@ private struct InfoResponse: Encodable {
     let protocolVersion: Int
     let requiresPairing: Bool
     let directConnect: Bool
+    let trustID: String?
 }
 
 private struct MediaListResponse: Encodable {
@@ -1315,6 +1427,7 @@ final class LANServer: @unchecked Sendable {
 
     func stop() {
         queue.sync {
+            handler.clearPendingRequests()
             listener?.cancel()
             listener = nil
             listenerPort = nil
@@ -1479,6 +1592,14 @@ final class LANServer: @unchecked Sendable {
         }
     }
 
+    func disconnect(exceptMediaIDs valid: Set<String>) {
+        queue.async {
+            for (key, mediaID) in self.connectionMedia where !valid.contains(mediaID) {
+                if let connection = self.connections[key] { self.close(connection) }
+            }
+        }
+    }
+
     func disconnect(mediaID: String) {
         queue.async {
             let keys = self.connections.keys.filter { self.connectionMedia[$0] == mediaID }
@@ -1530,6 +1651,7 @@ private enum HTTPReason {
     static func phrase(for status: Int) -> String {
         switch status {
         case 200: "OK"
+        case 202: "Accepted"
         case 204: "No Content"
         case 206: "Partial Content"
         case 400: "Bad Request"

@@ -5,6 +5,7 @@ import SwiftUI
 import UIKit
 
 struct PhonePlayer: View {
+    private let sync: PhoneSyncCoordinator?
     @Environment(\.scenePhase) private var phase
     @AppStorage("quality", store: PhoneTestEnvironment.store) private var quality = Limits.quality
     @AppStorage("diskMB", store: PhoneTestEnvironment.store) private var diskMB = Limits.disk
@@ -38,7 +39,8 @@ struct PhonePlayer: View {
         #endif
     }
 
-    init(drama: Drama, library: Library) {
+    init(drama: Drama, library: Library, sync: PhoneSyncCoordinator? = nil) {
+        self.sync = sync
         _session = State(initialValue: PhonePlayback(drama: drama, library: library))
     }
 
@@ -127,8 +129,16 @@ struct PhonePlayer: View {
             select(session.current, pause: session.ready && player.timeControlStatus == .paused)
         }
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in monitor() }
-        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
-            if session.ready && !paused && !seeking { session.save() }
+        .task {
+            for await _ in Timer.publish(every: 5, on: .main, in: .common).autoconnect().values {
+                if session.ready && player.timeControlStatus == .playing && !seeking { session.save() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.timeJumpedNotification)
+            .receive(on: RunLoop.main)) { event in
+            guard let item = event.object as? AVPlayerItem, item === player.currentItem,
+                  player.timeControlStatus == .paused, !seeking else { return }
+            session.save()
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
@@ -210,6 +220,10 @@ struct PhonePlayer: View {
         duration = 0
         player.isMuted = muted
         do {
+            if target == nil {
+                await sync?.syncNow()
+                guard request == id, !Task.isCancelled else { return }
+            }
             try await session.play(target, quality: quality, diskMB: diskMB, rate: speed, paused: startPaused || muted)
             guard request == id, !Task.isCancelled else { return }
             player.isMuted = muted
@@ -233,7 +247,25 @@ struct PhonePlayer: View {
             player.seek(to: .zero)
             player.play()
         } else if player.timeControlStatus == .paused {
-            player.play()
+            let id = request
+            let item = player.currentItem
+            Task {
+                await sync?.syncNow()
+                guard request == id, session.ready, player.currentItem === item, player.timeControlStatus == .paused,
+                      phase == .active, !seeking else { return }
+                switch session.resumeTarget() {
+                case .episode(let episode):
+                    select(episode)
+                    return
+                case .seek(let position):
+                    let time = CMTime(seconds: position, preferredTimescale: 600)
+                    guard await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero),
+                          request == id, player.currentItem === item, phase == .active, !seeking else { return }
+                case nil: break
+                }
+                player.play()
+                paused = false
+            }
         } else {
             player.pause()
             session.save()
@@ -256,6 +288,7 @@ struct PhonePlayer: View {
         }
         let now = ContinuousClock.now
         let position = player.currentTime().seconds
+        if !paused && player.timeControlStatus == .paused && !seeking { session.save() }
         paused = player.timeControlStatus == .paused
         if paused || seeking || position != seconds { lastProgress = now }
         if !seeking && position.isFinite {

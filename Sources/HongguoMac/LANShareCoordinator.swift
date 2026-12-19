@@ -7,23 +7,32 @@ final class LANShareCoordinator {
     private weak var playlist: LocalPlaylist?
     private weak var library: Library?
     private var isApplyingRemoteProgress = false
-    private var sharingActivity: NSObjectProtocol?
+    private let playbackActivity: LANPlaybackActivity
     private(set) var isRunning = false
 
     convenience init(deviceName: String = Host.current().localizedName ?? "轻果 Mac") {
-        self.init(handler: LANServerRequestHandler(deviceName: deviceName, requiresApproval: false))
+        self.init(handler: LANServerRequestHandler(deviceName: deviceName, requiresApproval: true))
     }
 
-    init(handler: LANServerRequestHandler) {
+    init(handler: LANServerRequestHandler, playbackActivity: LANPlaybackActivity = LANPlaybackActivity()) {
         self.handler = handler
+        self.playbackActivity = playbackActivity
         server = LANServer(handler: handler)
+        handler.setPlaybackDidChange { [weak self] deviceID, mediaID, playing in
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning,
+                      self.handler.pairedDevices.contains(where: { $0.id == deviceID }),
+                      playing ? self.handler.isSharedMedia(mediaID) : true else { return }
+                self.playbackActivity.update(deviceID: deviceID, mediaID: mediaID, playing: playing)
+            }
+        }
     }
 
     func backend() -> LANShareBackend {
         LANShareBackend(
             start: { [weak self] roots in
                 guard let self else { throw CancellationError() }
-                self.handler.replaceRoots(roots)
+                self.updateRoots(roots)
                 if !self.isRunning {
                     do {
                         try self.server.start()
@@ -33,22 +42,10 @@ final class LANShareCoordinator {
                         throw error
                     }
                     self.isRunning = true
-                    self.sharingActivity = ProcessInfo.processInfo.beginActivity(
-                        options: [.userInitiated, .idleSystemSleepDisabled],
-                        reason: "轻果正在局域网共享视频"
-                    )
                 }
                 return self.snapshot()
             },
-            stop: { [weak self] in
-                guard let self else { return }
-                self.server.stop()
-                self.isRunning = false
-                if let activity = self.sharingActivity {
-                    ProcessInfo.processInfo.endActivity(activity)
-                    self.sharingActivity = nil
-                }
-            },
+            stop: { [weak self] in self?.stop() },
             snapshot: { [weak self] in
                 self?.snapshot() ?? .stopped
             },
@@ -59,6 +56,7 @@ final class LANShareCoordinator {
                 guard let self else { throw CancellationError() }
                 self.handler.revokeDevice(id: id)
                 self.server.disconnect(deviceID: id)
+                self.playbackActivity.stop(deviceID: id)
                 return self.snapshot()
             },
             approve: { [weak self] id in
@@ -74,9 +72,16 @@ final class LANShareCoordinator {
                 return self.snapshot()
             },
             updateRoots: { [weak self] roots in
-                self?.handler.replaceRoots(roots)
+                self?.updateRoots(roots)
             }
         )
+    }
+
+    private func updateRoots(_ roots: [URL]) {
+        let valid = handler.replaceRoots(roots)
+        guard isRunning else { return }
+        server.disconnect(exceptMediaIDs: valid)
+        playbackActivity.stop(excluding: valid)
     }
 
     func bind(library: Library, playlist: LocalPlaylist) {
@@ -94,6 +99,7 @@ final class LANShareCoordinator {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.server.disconnect(mediaID: mediaID)
+                    self.playbackActivity.stop(mediaID: mediaID)
                     self.playlist?.removeDeletedFile(at: url)
                 }
             }
@@ -127,15 +133,13 @@ final class LANShareCoordinator {
         guard let mediaID else { return }
         handler.didDeleteMediaLocally(mediaID: mediaID, url: canonical)
         server.disconnect(mediaID: mediaID)
+        playbackActivity.stop(mediaID: mediaID)
     }
 
     func stop() {
         server.stop()
         isRunning = false
-        if let activity = sharingActivity {
-            ProcessInfo.processInfo.endActivity(activity)
-            sharingActivity = nil
-        }
+        playbackActivity.stop()
     }
 
     private func snapshot() -> LANShareSnapshot {
@@ -146,8 +150,11 @@ final class LANShareCoordinator {
             isRunning: isRunning,
             pairing: nil,
             devices: devices,
-            pending: [],
-            sharedMediaCount: handler.sharedMediaCount
+            pending: handler.pendingDevices.map {
+                LANSharePendingDevice(id: $0.id, name: $0.name, requestedAt: $0.requestedAt,
+                                      confirmation: $0.confirmation)
+            },
+            sharedMediaCount: handler.indexedMediaCount
         )
     }
 
