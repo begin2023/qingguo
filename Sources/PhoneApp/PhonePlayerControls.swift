@@ -70,7 +70,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = 1.0
-    @AppStorage("phonePlayerVolume", store: PhoneTestEnvironment.store) private var volume = 1.0
+    @State private var systemVolume = PhoneSystemVolumeController()
     @State private var visible = true
     @State private var playbackStatus = AVPlayer.TimeControlStatus.paused
     @State private var seeking = false
@@ -83,8 +83,6 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     @State private var seekToken = UUID()
     @State private var orientationOwner = UUID()
     @State private var orientationLocked = false
-    @State private var originalBrightness: Double?
-    @State private var lastAppliedBrightness: Double?
 
     private var speed: PlaybackRate { PlaybackRate.resolve(rate) }
     private var controlsVisible: Bool {
@@ -98,6 +96,11 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             let panelWidth = min(360, geometry.size.width * 0.44)
             let inset = landscape && panel != nil ? panelWidth : 0
             ZStack {
+                PhoneSystemVolumeView(controller: systemVolume)
+                    .frame(width: 240, height: 44)
+                    .opacity(0.001)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 Color.black.ignoresSafeArea()
                 ZStack {
                     PhoneVideoSurface(player: player)
@@ -199,18 +202,15 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 cancelAdjustment()
                 cancelSeek()
             }
-            if phase == .background { restoreBrightnessIfUnchanged() }
-            if phase == .active { syncBrightnessBaselineOnActive() }
         }
         .onChange(of: ObjectIdentifier(player)) {
             cancelSeek(restore: false)
-            player.volume = Float(volume)
+            player.volume = 1
         }
         .onChange(of: rate) { if !boosting { player.applyPlaybackRate(speed) } }
         .onAppear {
             orientationLocked = PhoneOrientationController.shared.isLocked(by: orientationOwner)
-            captureBrightnessBaseline()
-            player.volume = Float(volume)
+            player.volume = 1
         }
         .onDisappear {
             endBoost()
@@ -218,7 +218,6 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             cancelSeek(restore: false)
             PhoneOrientationController.shared.release(owner: orientationOwner)
             orientationLocked = false
-            restoreBrightnessIfUnchanged()
         }
     }
 
@@ -275,10 +274,9 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         case .began:
             guard ready, phase == .active, panel == nil else { return }
             endBoost()
-            if kind == .brightness, originalBrightness == nil {
-                captureBrightnessBaseline()
-            }
-            adjustmentStartValue = kind == .brightness ? currentScreenBrightness() : Double(player.volume)
+            adjustmentStartValue = kind == .brightness
+                ? currentScreenBrightness()
+                : systemVolume.currentValue()
             adjustmentToken = UUID()
             adjustment = PhonePlayerAdjustment(kind: kind, value: adjustmentStartValue, isActive: true)
         case .changed:
@@ -288,9 +286,9 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 translationY: translation.y,
                 height: height
             )
-            applyAdjustment(kind, value: value)
+            let applied = applyAdjustment(kind, value: value)
             adjustmentToken = UUID()
-            adjustment = PhonePlayerAdjustment(kind: kind, value: value, isActive: true)
+            adjustment = PhonePlayerAdjustment(kind: kind, value: applied, isActive: true)
         case .ended:
             guard let current = adjustment, current.kind == kind, current.isActive else { return }
             let value = PhonePlayerGesturePolicy.adjustedValue(
@@ -298,8 +296,8 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 translationY: translation.y,
                 height: height
             )
-            applyAdjustment(kind, value: value)
-            adjustment = PhonePlayerAdjustment(kind: kind, value: value, isActive: false)
+            let applied = applyAdjustment(kind, value: value)
+            adjustment = PhonePlayerAdjustment(kind: kind, value: applied, isActive: false)
             scheduleAdjustmentDismissal()
         case .cancelled:
             guard var current = adjustment, current.kind == kind, current.isActive else { return }
@@ -387,15 +385,15 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         }
     }
 
-    private func applyAdjustment(_ kind: PhonePlayerAdjustmentKind, value: Double) {
+    @discardableResult
+    private func applyAdjustment(_ kind: PhonePlayerAdjustmentKind, value: Double) -> Double {
         let clamped = min(1, max(0, value))
         switch kind {
         case .brightness:
             setScreenBrightness(clamped)
-            lastAppliedBrightness = clamped
+            return clamped
         case .volume:
-            volume = clamped
-            player.volume = Float(clamped)
+            return systemVolume.setValue(clamped)
         }
     }
 
@@ -427,29 +425,6 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
 
     private func setScreenBrightness(_ value: Double) {
         activeScreen?.brightness = CGFloat(min(1, max(0, value)))
-    }
-
-    private func captureBrightnessBaseline() {
-        originalBrightness = currentScreenBrightness()
-        lastAppliedBrightness = nil
-    }
-
-    private func syncBrightnessBaselineOnActive() {
-        if let lastAppliedBrightness,
-           abs(currentScreenBrightness() - lastAppliedBrightness) <= 0.015 {
-            return
-        }
-        captureBrightnessBaseline()
-    }
-
-    private func restoreBrightnessIfUnchanged() {
-        guard let originalBrightness, let lastAppliedBrightness else { return }
-        let current = currentScreenBrightness()
-        if abs(current - lastAppliedBrightness) <= 0.015 {
-            setScreenBrightness(originalBrightness)
-        }
-        self.originalBrightness = nil
-        self.lastAppliedBrightness = nil
     }
 
     private func controls(landscape: Bool) -> some View {

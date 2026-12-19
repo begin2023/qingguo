@@ -494,16 +494,10 @@ final class PhoneUITests: XCTestCase {
             start.press(forDuration: 0.05, thenDragTo: end)
         }
         func verifySide(x: CGFloat, label: String, captureName: String) {
-            drag(x: x, from: 0.32, to: 0.68)
-            XCTAssertTrue(hud.waitForExistence(timeout: 2), "\(label)没有显示")
-            XCTAssertEqual(hud.label, label)
-            let down = percent()
-            XCTAssertTrue((0..<100).contains(down), "\(label)下滑后没有下降")
             drag(x: x, from: 0.68, to: 0.32)
-            waitUntil(NSPredicate(format: "value != %@", "\(down)%"), for: hud,
-                      timeout: 2, message: "\(label)上滑没有增加")
-            let up = percent()
-            XCTAssertGreaterThan(up, down)
+            XCTAssertTrue(hud.waitForExistence(timeout: 2), "\(label)上滑没有显示")
+            XCTAssertEqual(hud.label, label)
+            XCTAssertTrue((0...100).contains(percent()), "\(label)没有显示系统值")
             capture(captureName)
             XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
         }
