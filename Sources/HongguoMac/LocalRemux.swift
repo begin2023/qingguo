@@ -4,6 +4,8 @@ import Foundation
 // HEVC sample entry hev1 that AVFoundation rejects. Keep the original URL as
 // the playlist/progress identity and only give AVPlayer a temporary MP4.
 enum LocalRemux {
+    private static let cacheVersion = "v2"
+
     static func isMatroska(_ header: Data) -> Bool {
         header.starts(with: [0x1a, 0x45, 0xdf, 0xa3]) &&
             header.prefix(4096).range(of: Data("matroska".utf8)) != nil
@@ -60,11 +62,30 @@ enum LocalRemux {
         guard try needsPreparation(at: source) else { return source }
         let folder = Media.cache.appending(path: "LAN", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let output = folder.appending(path: mediaID + ".mp4")
+        let output = folder.appending(path: "\(mediaID)-\(cacheVersion).mp4")
+        let legacy = folder.appending(path: mediaID + ".mp4")
         if let size = try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
+            try? FileManager.default.removeItem(at: legacy)
             return output
         }
-        return try await prepare(source, attempt: UUID(), destination: output)
+        let prepared = try await prepare(source, attempt: UUID(), destination: output)
+        try? FileManager.default.removeItem(at: legacy)
+        return prepared
+    }
+
+    static func remuxArguments(
+        source: URL,
+        output: URL,
+        matroska: Bool,
+        tagHEVC: Bool
+    ) -> [String] {
+        var arguments = ["-nostdin", "-v", "error", "-n"]
+        if matroska { arguments += ["-f", "matroska"] }
+        // AVFoundation enables every default audio track in a file. Keep one
+        // track so dual-audio downloads cannot play two soundtracks at once.
+        arguments += ["-i", source.path, "-map", "0:V:0", "-map", "0:a:0?", "-c", "copy"]
+        if tagHEVC { arguments += ["-tag:v", "hvc1"] }
+        return arguments + [output.path]
     }
 
     private static func prepare(_ source: URL, attempt: UUID, destination: URL?) async throws -> URL {
@@ -98,13 +119,12 @@ enum LocalRemux {
         let process = Process()
         process.executableURL = helper
         // Uppercase V excludes attached cover art. Tag HEVC for Apple decoders.
-        var arguments = ["-nostdin", "-v", "error", "-n"]
-        if matroska { arguments += ["-f", "matroska"] }
-        arguments += ["-i", source.path, "-map", "0:V:0", "-map", "0:a?", "-c", "copy"]
-        if hev1 || header.range(of: Data("V_MPEGH/ISO/HEVC".utf8)) != nil {
-            arguments += ["-tag:v", "hvc1"]
-        }
-        process.arguments = arguments + [writeURL.path]
+        process.arguments = remuxArguments(
+            source: source,
+            output: writeURL,
+            matroska: matroska,
+            tagHEVC: hev1 || header.range(of: Data("V_MPEGH/ISO/HEVC".utf8)) != nil
+        )
         process.standardError = FileHandle.nullDevice
         do {
             let status: Int32 = try await withTaskCancellationHandler {

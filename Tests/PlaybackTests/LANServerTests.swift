@@ -214,6 +214,7 @@ struct LANServerTests {
         let full = handler.handle(auth(token, path: path))
         #expect(full.status == 200)
         #expect(full.headers["Content-Length"] == "10")
+        #expect(full.headers["Cache-Control"] == "no-store")
         #expect(full.fileOffset == 0 && full.fileLength == 10)
 
         let partial = handler.handle(auth(token, path: path, headers: ["Range": "bytes=2-5"]))
@@ -235,6 +236,7 @@ struct LANServerTests {
         let head = handler.handle(auth(token, method: "HEAD", path: path))
         #expect(head.status == 200)
         #expect(head.headers["Content-Length"] == "10")
+        #expect(head.headers["Cache-Control"] == "no-store")
         #expect(head.fileURL == nil)
     }
 

@@ -748,6 +748,7 @@ final class LANServerRequestHandler: @unchecked Sendable {
         let length = range?.length ?? total
         var headers = [
             "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store",
             "Content-Type": Self.contentType(for: file.pathExtension),
             "Content-Length": String(length)
         ]

@@ -43,4 +43,20 @@ import Testing
     try (ftyp + hvc1Moov).write(to: hvc1)
     #expect(try !LocalRemux.needsHEVCTagFix(at: hvc1))
 }
+
+@Test func remuxSelectsOnlyOneAudioTrack() {
+    let source = URL(filePath: "/tmp/source.mkv")
+    let output = URL(filePath: "/tmp/output.mp4")
+    let arguments = LocalRemux.remuxArguments(
+        source: source,
+        output: output,
+        matroska: true,
+        tagHEVC: true
+    )
+    #expect(arguments == [
+        "-nostdin", "-v", "error", "-n", "-f", "matroska", "-i", source.path,
+        "-map", "0:V:0", "-map", "0:a:0?", "-c", "copy", "-tag:v", "hvc1", output.path,
+    ])
+    #expect(!arguments.contains("0:a?"))
+}
 #endif
