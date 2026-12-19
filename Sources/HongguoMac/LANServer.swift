@@ -405,6 +405,25 @@ final class LANServerRequestHandler: @unchecked Sendable {
         }?.key
     }
 
+    func fileMediaID(for url: URL) -> String? {
+        guard let file = canonicalFile(url),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
+              let size = attributes[.size] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        return Self.mediaID(
+            path: file.path,
+            size: size.int64Value,
+            modifiedAt: modified
+        )
+    }
+
+    func didDeleteMediaLocally(mediaID: String, url: URL) {
+        let file = url.resolvingSymlinksInPath().standardizedFileURL
+        let callback = removeDeletedMediaState(mediaID: mediaID, file: file)
+        LocalRemux.removeCache(mediaID: mediaID)
+        callback?(mediaID, file)
+    }
+
     /// Updates progress originating from playback on the Mac itself. Remote
     /// devices see the new revision on their next refresh.
     @discardableResult
@@ -856,15 +875,22 @@ final class LANServerRequestHandler: @unchecked Sendable {
         } catch {
             return Self.error(500, "无法永久删除这个视频，请检查 Mac 上的文件权限。")
         }
-        let callback: (@Sendable (String, URL) -> Void)? = lock.withLock {
+        let callback = removeDeletedMediaState(mediaID: mediaID, file: file)
+        LocalRemux.removeCache(mediaID: mediaID)
+        callback?(mediaID, file)
+        return LANServerResponse(status: 204)
+    }
+
+    private func removeDeletedMediaState(
+        mediaID: String,
+        file: URL
+    ) -> (@Sendable (String, URL) -> Void)? {
+        lock.withLock {
             roots.removeAll { $0.standardizedFileURL.path == file.path }
             progress.removeValue(forKey: mediaID)
             persistLocked()
             return mediaDidDelete
         }
-        LocalRemux.removeCache(mediaID: mediaID)
-        callback?(mediaID, file)
-        return LANServerResponse(status: 204)
     }
 
     private func deletableMediaFile(for media: LANServerMedia) -> URL? {

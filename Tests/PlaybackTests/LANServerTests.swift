@@ -831,6 +831,140 @@ struct LANServerTests {
     }
 
     @MainActor
+    @Test func localPlaylistPermanentlyDeletesAndRejectsChangedOrLinkedFiles() throws {
+        let directory = try temporaryRoot()
+        let mediaDirectory = try temporaryRoot()
+        let first = mediaDirectory.appending(path: "first.mp4")
+        let second = mediaDirectory.appending(path: "second.mp4")
+        let linked = mediaDirectory.appending(path: "linked.mp4")
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: mediaDirectory)
+        }
+        try Data("first-video".utf8).write(to: first)
+        try Data("second-video".utf8).write(to: second)
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: second)
+
+        let playlist = LocalPlaylist(
+            store: LocalPlaybackStore(directory: directory),
+            restorePaths: false
+        )
+        playlist.open(files: [first, second])
+        let firstVideo = try #require(playlist.files.first { $0.url == first })
+        let secondVideo = try #require(playlist.files.first { $0.url == second })
+        playlist.current = 0
+        playlist.record(first, seconds: 4, duration: 10)
+
+        try playlist.deletePermanently(firstVideo)
+        #expect(!FileManager.default.fileExists(atPath: first.path))
+        #expect(playlist.files.map(\.url.path) == [second.path])
+        #expect(playlist.current == nil)
+        #expect(playlist.progress(for: first) == nil)
+
+        try Data("second-video-changed".utf8).write(to: second)
+        do {
+            try playlist.deletePermanently(secondVideo)
+            Issue.record("文件变化后不应继续删除")
+        } catch let error as LocalVideoDeleteError {
+            #expect(error == .changed)
+        }
+        #expect(FileManager.default.fileExists(atPath: second.path))
+
+        let linkVideo = LocalVideo(
+            url: linked,
+            identity: LocalFileIdentity(size: 0, modifiedAt: 0)
+        )
+        do {
+            try playlist.deletePermanently(linkVideo)
+            Issue.record("不应通过本地列表删除符号链接")
+        } catch let error as LocalVideoDeleteError {
+            #expect(error == .notRegularFile)
+        }
+        #expect(FileManager.default.fileExists(atPath: linked.path))
+        #expect(FileManager.default.fileExists(atPath: second.path))
+
+        try FileManager.default.removeItem(at: second)
+        do {
+            try playlist.deletePermanently(secondVideo)
+            Issue.record("不存在的文件不应显示为删除成功")
+        } catch let error as LocalVideoDeleteError {
+            #expect(error == .missing)
+        }
+    }
+
+    @Test func localDeletionCleansSharedMediaStateAndCache() throws {
+        final class Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [(String, URL)] = []
+
+            func append(mediaID: String, url: URL) {
+                lock.withLock { values.append((mediaID, url)) }
+            }
+
+            var snapshot: [(String, URL)] {
+                lock.withLock { values }
+            }
+        }
+
+        let root = try temporaryRoot()
+        let storeDirectory = try temporaryRoot()
+        let clip = root.appending(path: "local-delete.mp4")
+        try Data("0123456789".utf8).write(to: clip)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: storeDirectory)
+        }
+        let store = LANServerStore(directory: storeDirectory)
+        let handler = LANServerRequestHandler(roots: [root], store: store)
+        let recorder = Recorder()
+        handler.setMediaDidDelete { mediaID, url in
+            recorder.append(mediaID: mediaID, url: url)
+        }
+        let token = try pair(handler, code: handler.issuePairingCode())
+        let list = handler.handle(auth(token, path: "/v1/media"))
+        let mediaID = try #require(try mediaItems(list).first?["id"] as? String)
+        #expect(handler.fileMediaID(for: clip) == mediaID)
+        let progress = try JSONSerialization.data(withJSONObject: [
+            "mediaID": mediaID, "seconds": 4.0, "duration": 10.0,
+            "completed": false, "baseRevision": 0
+        ])
+        #expect(handler.handle(auth(
+            token, method: "POST", path: "/v1/progress", body: progress
+        )).status == 200)
+
+        let cacheFolder = Media.cache.appending(path: "LAN", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
+        let cache = cacheFolder.appending(path: "\(mediaID)-v2.mp4")
+        try Data("cache".utf8).write(to: cache)
+        defer { try? FileManager.default.removeItem(at: cache) }
+
+        try FileManager.default.removeItem(at: clip)
+        handler.didDeleteMediaLocally(mediaID: mediaID, url: clip)
+
+        #expect(handler.sharedMediaCount == 0)
+        #expect(handler.progressRecords.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
+        #expect(recorder.snapshot.count == 1)
+        #expect(recorder.snapshot.first?.0 == mediaID)
+        #expect(recorder.snapshot.first?.1 == clip.resolvingSymlinksInPath().standardizedFileURL)
+        #expect(store.load()?.roots == [root.resolvingSymlinksInPath().standardizedFileURL.path])
+
+        let standalone = root.appending(path: "standalone.mp4")
+        let standaloneStore = LANServerStore(directory: try temporaryRoot())
+        defer { try? FileManager.default.removeItem(at: standaloneStore.url!.deletingLastPathComponent()) }
+        try Data("standalone".utf8).write(to: standalone)
+        let standaloneHandler = LANServerRequestHandler(
+            roots: [standalone],
+            store: standaloneStore
+        )
+        let standaloneID = try #require(standaloneHandler.fileMediaID(for: standalone))
+        try FileManager.default.removeItem(at: standalone)
+        standaloneHandler.didDeleteMediaLocally(mediaID: standaloneID, url: standalone)
+        #expect(standaloneHandler.sharedMediaCount == 0)
+        #expect(standaloneStore.load()?.roots.isEmpty == true)
+    }
+
+    @MainActor
     @Test func shareModelDropsRootRemovedByPhoneFromSnapshot() async throws {
         let root = try temporaryRoot()
         let file = root.appending(path: "shared.mp4")

@@ -114,7 +114,10 @@ struct Browser: View {
                                      sortOrder: localSortOrder,
                                      onSortChange: { localSort = $0.rawValue },
                                      isActive: !watching,
-                                     lanShare: lanShare)
+                                     lanShare: lanShare,
+                                     deleteVideo: { video in
+                                         try lanCoordinator.deleteLocalFile(video, from: local)
+                                     })
                     } else {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 22) {

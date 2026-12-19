@@ -16,6 +16,20 @@ enum LocalSortOrder: String, CaseIterable, Identifiable {
     }
 }
 
+enum LocalVideoDeleteError: LocalizedError, Equatable {
+    case missing
+    case changed
+    case notRegularFile
+
+    var errorDescription: String? {
+        switch self {
+        case .missing: "这个视频已经不存在，请刷新列表。"
+        case .changed: "文件在列表载入后发生了变化，请刷新后再试。"
+        case .notRegularFile: "只能永久删除普通的本地视频文件。"
+        }
+    }
+}
+
 @MainActor @Observable
 final class LocalPlaylist {
     nonisolated static let videoTypes: [UTType] = {
@@ -239,6 +253,24 @@ final class LocalPlaylist {
         if let folder, loading != nil {
             scan(folder)
         }
+    }
+
+    func deletePermanently(_ video: LocalVideo) throws {
+        let url = video.url.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw LocalVideoDeleteError.missing
+        }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw LocalVideoDeleteError.notRegularFile
+        }
+        guard let identity = LocalFileIdentity.read(url),
+              identity.size == video.identity.size,
+              abs(identity.modifiedAt - video.identity.modifiedAt) < 0.001 else {
+            throw LocalVideoDeleteError.changed
+        }
+        try FileManager.default.removeItem(at: url)
+        removeDeletedFile(at: url)
     }
 
     func progress(for url: URL) -> LocalVideoProgress? {

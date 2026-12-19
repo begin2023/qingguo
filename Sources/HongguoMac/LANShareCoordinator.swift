@@ -116,6 +116,15 @@ final class LANShareCoordinator {
         }
     }
 
+    func deleteLocalFile(_ video: LocalVideo, from playlist: LocalPlaylist) throws {
+        let canonical = video.url.resolvingSymlinksInPath().standardizedFileURL
+        let mediaID = handler.fileMediaID(for: canonical)
+        try playlist.deletePermanently(video)
+        guard let mediaID else { return }
+        handler.didDeleteMediaLocally(mediaID: mediaID, url: canonical)
+        server.disconnect(mediaID: mediaID)
+    }
+
     func stop() {
         server.stop()
         isRunning = false
