@@ -60,7 +60,7 @@ struct PhoneLANView: View {
             client.start()
         }
         .fullScreenCover(item: $playing, onDismiss: { client.refresh() }) { media in
-            LANRemotePlayer(client: client, media: media)
+            LANRemotePlayer(client: client, videos: client.media, first: media)
         }
     }
 
@@ -290,7 +290,8 @@ private struct LANMediaRow: View {
 
 private struct LANRemotePlayer: View {
     let client: LANPhoneClient
-    let media: LANRemoteMedia
+    private let videos: [LANRemoteMedia]
+    @State private var index: Int
     @Environment(\.scenePhase) private var phase
     @State private var player = AVPlayer()
     @State private var ready = false
@@ -308,22 +309,73 @@ private struct LANRemotePlayer: View {
     @State private var conflict: LANRemoteProgress?
     @State private var conflictSaving = false
     @State private var notice: String?
+    @State private var requestToken = UUID()
+
+    init(client: LANPhoneClient, videos: [LANRemoteMedia], first: LANRemoteMedia) {
+        self.client = client
+        if let index = videos.firstIndex(where: { $0.id == first.id }) {
+            self.videos = videos
+            _index = State(initialValue: index)
+        } else {
+            self.videos = [first]
+            _index = State(initialValue: 0)
+        }
+    }
+
+    private var media: LANRemoteMedia { videos[index] }
+    private var multipleVideos: Bool { videos.count > 1 }
 
     var body: some View {
         PhonePlayerStage(
             player: player, title: media.name,
-            subtitle: ready ? (syncBlocked ? "进度冲突" : "来自 Mac · 局域网") : "正在连接视频",
+            subtitle: ready
+                ? (syncBlocked ? "进度冲突"
+                    : multipleVideos ? "来自 Mac · \(index + 1) / \(videos.count)" : "来自 Mac · 局域网")
+                : "正在连接视频",
             closeLabel: "关闭", ready: ready && !syncBlocked && failed == nil, ended: ended,
             seconds: $seconds, duration: duration, panel: $panel,
-            togglePlay: togglePlay, scrub: scrub, toolsWidth: 116
+            togglePlay: togglePlay, scrub: scrub,
+            previous: multipleVideos ? PhonePlayerStep(label: "上一个", enabled: index > 0) {
+                jump(to: index - 1)
+            } : nil,
+            next: multipleVideos ? PhonePlayerStep(label: "下一个", enabled: index + 1 < videos.count) {
+                jump(to: index + 1)
+            } : nil,
+            toolsWidth: multipleVideos ? 260 : 116
         ) {
             EmptyView()
         } header: {
             EmptyView()
         } tools: {
-            EmptyView()
+            if multipleVideos {
+                PhonePlayerTool(title: "选集", symbol: "list.bullet") { panel = .episodes(videos.count) }
+                    .accessibilityLabel("选集 \(index + 1) / \(videos.count)")
+                    .accessibilityIdentifier("lanPlaylist")
+            }
         } panelContent: {
-            EmptyView()
+            if multipleVideos {
+                ScrollViewReader { proxy in
+                    List(Array(videos.enumerated()), id: \.element.id) { offset, entry in
+                        Button {
+                            panel = nil
+                            if offset != index { jump(to: offset) }
+                        } label: {
+                            HStack {
+                                Text(entry.name).lineLimit(2).truncationMode(.middle)
+                                Spacer()
+                                if offset == index {
+                                    Image(systemName: "speaker.wave.2.fill")
+                                        .foregroundStyle(Color.coral)
+                                }
+                            }.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(offset)
+                        .accessibilityIdentifier("remoteQueueButton")
+                    }
+                    .onAppear { proxy.scrollTo(index, anchor: .center) }
+                }
+            }
         }
         .overlay {
             if let failed {
@@ -424,11 +476,16 @@ private struct LANRemotePlayer: View {
     }
 
     private func load() {
+        requestToken = UUID()
         ready = false
         failed = nil
         ended = false
         seconds = 0
         duration = 0
+        scrubbing = false
+        resumeAfterScrub = false
+        saving = false
+        conflictSaving = false
         syncBlocked = false
         conflict = nil
         notice = nil
@@ -445,6 +502,13 @@ private struct LANRemotePlayer: View {
         player.pause()
         player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
         lastSaved = Date()
+    }
+
+    private func jump(to target: Int) {
+        guard videos.indices.contains(target) else { return }
+        save(completed: ended)
+        index = target
+        load()
     }
 
     private func togglePlay() {
@@ -501,12 +565,14 @@ private struct LANRemotePlayer: View {
         let position = completed ? duration : seconds
         let total = duration
         let mediaID = media.id
+        let token = requestToken
         saving = true
         lastSaved = Date()
         Task {
             let result = await client.saveProgress(
                 mediaID: mediaID, seconds: position, duration: total, completed: completed
             )
+            guard token == requestToken else { return }
             saving = false
             switch result {
             case .success:
@@ -554,11 +620,13 @@ private struct LANRemotePlayer: View {
         let total = duration
         let completed = ended
         let mediaID = media.id
+        let token = requestToken
         Task {
             let result = await client.forceSaveProgress(
                 mediaID: mediaID, seconds: position, duration: total,
                 completed: completed, revision: record.revision
             )
+            guard token == requestToken else { return }
             conflictSaving = false
             if case .success = result {
                 syncBlocked = false

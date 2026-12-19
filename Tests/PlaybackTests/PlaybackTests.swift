@@ -168,6 +168,50 @@ struct PlaybackTests {
         #expect(existing.merged(with: empty).search.terms == ["总裁"])
         #expect(empty.merged(with: existing).search.terms == ["总裁"])
     }
+
+    @MainActor @Test func historyCoversSurviveSyncAndCanBeRefreshed() throws {
+        let name = "PlaybackTests.covers." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let client = try OpenhongguoClient.create()
+        let library = Library(client: client, defaults: defaults)
+        let covered = Drama(id: "cover-drama", title: "有封面", cover: "https://example.invalid/cover.jpg", count: 4)
+        library.record(covered, episode: 1, seconds: 12, duration: 100)
+        let first = try #require(library.progress(covered))
+
+        let newer = ProgressRecord(
+            drama: Drama(id: covered.id, title: covered.title, cover: "", count: covered.count),
+            episode: 2, seconds: 22, duration: 100,
+            updatedAt: first.updatedAt.addingTimeInterval(60)
+        )
+        let remote = LibrarySyncSnapshot(
+            favorites: [], follows: [],
+            history: [.init(id: covered.id, value: newer, updatedAt: newer.updatedAt)],
+            search: .init(terms: [], updatedAt: .distantPast)
+        )
+        library.applyRemoteSync(remote)
+        let merged = try #require(library.progress(covered))
+        #expect(merged.episode == 2)
+        #expect(merged.seconds == 22)
+        #expect(merged.drama.cover == covered.cover)
+
+        let updatedAt = merged.updatedAt
+        library.updateHistoryCover(id: covered.id, cover: "https://example.invalid/fresh.jpg")
+        let refreshed = try #require(library.progress(covered))
+        #expect(refreshed.drama.cover == "https://example.invalid/fresh.jpg")
+        #expect(refreshed.episode == 2)
+        #expect(refreshed.seconds == 22)
+        #expect(refreshed.updatedAt == updatedAt)
+        #expect(library.syncSnapshot.history.first?.value?.drama.cover == refreshed.drama.cover)
+
+        let empty = LibrarySyncSnapshot(
+            favorites: [], follows: [],
+            history: [.init(id: covered.id, value: newer, updatedAt: newer.updatedAt)],
+            search: .init(terms: [], updatedAt: .distantPast)
+        )
+        let mergedAgain = empty.merged(with: library.syncSnapshot)
+        #expect(mergedAgain.history.first?.value?.drama.cover == refreshed.drama.cover)
+    }
 }
 
 #if os(iOS)

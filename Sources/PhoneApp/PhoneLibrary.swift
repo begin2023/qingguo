@@ -37,10 +37,7 @@ struct PhoneLibrary: View {
                             library.selected = record.drama
                         } label: {
                             HStack(spacing: 14) {
-                                AsyncImage(url: URL(string: record.drama.cover)) { image in
-                                    image.resizable().scaledToFill()
-                                } placeholder: { Color.secondary.opacity(0.15) }
-                                .frame(width: 50, height: 68).clipShape(RoundedRectangle(cornerRadius: 7))
+                                PhoneHistoryCover(drama: record.drama)
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(record.drama.title).font(.headline).lineLimit(2)
                                     Text("看到第 \(record.episode) 集").font(.subheadline).foregroundStyle(.secondary)
@@ -89,6 +86,34 @@ struct PhoneLibrary: View {
         ScrollView { PhoneGrid(dramas: dramas).padding(.horizontal, 20).padding(.vertical, 12) }
             .overlay { if dramas.isEmpty { ContentUnavailableView("还没有收藏的剧集", systemImage: icon) } }
             .navigationTitle(title)
+    }
+}
+
+private struct PhoneHistoryCover: View {
+    let drama: Drama
+    @Environment(Library.self) private var library
+    @State private var replacement: String?
+
+    var body: some View {
+        AsyncImage(url: URL(string: replacement ?? drama.cover)) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Color.secondary.opacity(0.15).overlay {
+                    Image(systemName: "film").foregroundStyle(.secondary)
+                }
+                .task(id: phase.error != nil || drama.cover.isEmpty) {
+                    guard replacement == nil,
+                          phase.error != nil || drama.cover.isEmpty else { return }
+                    let fresh = try? await library.client.getSeries(drama.id)
+                    guard !Task.isCancelled, let cover = fresh?.coverUrl, !cover.isEmpty else { return }
+                    replacement = cover
+                    library.updateHistoryCover(id: drama.id, cover: cover)
+                }
+            }
+        }
+        .frame(width: 50, height: 68)
+        .clipShape(RoundedRectangle(cornerRadius: 7))
     }
 }
 

@@ -53,6 +53,34 @@ final class PhoneUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, message)
     }
 
+    @MainActor private func verifyOrientationLock(
+        _ app: XCUIApplication,
+        captureName: String
+    ) {
+        let lock = app.buttons["playerOrientationLock"]
+        XCTAssertTrue(lock.waitForExistence(timeout: 5), "横屏播放器没有锁定按钮")
+        XCTAssertEqual(lock.value as? String, "未锁定")
+        lock.tap()
+        XCTAssertEqual(lock.value as? String, "已锁定")
+        capture(captureName)
+        defer {
+            if app.buttons["playerOrientationLock"].exists,
+               app.buttons["playerOrientationLock"].value as? String == "已锁定" {
+                app.buttons["playerOrientationLock"].tap()
+            }
+            XCUIDevice.shared.orientation = .portrait
+        }
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertTrue(app.frame.width > app.frame.height, "锁定后设备转回竖屏了")
+        lock.tap()
+        let deadline = Date().addingTimeInterval(5)
+        while app.frame.width > app.frame.height, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        XCTAssertTrue(app.frame.width < app.frame.height, "解除锁定后没有恢复竖屏")
+    }
+
     @MainActor private func submitSearch(_ text: String, in app: XCUIApplication) {
         let field = app.textFields["phoneSearchField"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -285,6 +313,7 @@ final class PhoneUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45)).tap()
         XCTAssertTrue(episodes.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+        verifyOrientationLock(app, captureName: "online-landscape-locked")
         rotate(app, to: .portrait)
         app.buttons["更多播放选项"].tap()
         XCTAssertTrue(app.buttons["系列"].waitForExistence(timeout: 5))
@@ -609,6 +638,24 @@ final class PhoneUITests: XCTestCase {
         let pause = app.buttons["暂停"]
         XCTAssertTrue(pause.waitForExistence(timeout: 15))
         pause.tap()
+        let playlist = app.buttons["lanPlaylist"]
+        XCTAssertTrue(playlist.waitForExistence(timeout: 5))
+        XCTAssertTrue(playlist.label.contains("1 / 2"))
+        playlist.tap()
+        XCTAssertTrue(app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "选集 ·")
+        ).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "remoteQueueButton").count, 2)
+        capture("remote-queue")
+        app.buttons.matching(identifier: "remoteQueueButton").element(boundBy: 1).tap()
+        XCTAssertTrue(app.staticTexts["Demo-2.mp4"].waitForExistence(timeout: 8))
+        waitUntil(NSPredicate(format: "label CONTAINS %@", "2 / 2"), for: playlist,
+                  timeout: 5, message: "共享选集没有切到第二个视频")
+        app.buttons["上一个"].tap()
+        waitUntil(NSPredicate(format: "label CONTAINS %@", "1 / 2"), for: playlist,
+                  timeout: 5, message: "共享播放器没有切回第一个视频")
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
         let speed = app.buttons["播放速度"]
         speed.tap()
         let choice = app.buttons["1.5×"]
@@ -625,6 +672,10 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(pause.waitForExistence(timeout: 5))
         pause.tap()
         XCTAssertEqual(speed.value as? String, "1.5×")
+
+        rotate(app, to: .landscapeLeft)
+        verifyOrientationLock(app, captureName: "remote-landscape-locked")
+
         edgeSwipeBack(app)
         XCTAssertTrue(media.waitForExistence(timeout: 5))
         capture("remote-after-exit")

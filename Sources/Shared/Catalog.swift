@@ -51,6 +51,23 @@ struct ProgressRecord: Codable, Equatable, Sendable {
     }
 }
 
+extension ProgressRecord {
+    func replacingCover(_ cover: String) -> ProgressRecord {
+        guard !cover.isEmpty, drama.cover != cover else { return self }
+        var updatedDrama = drama
+        updatedDrama.cover = cover
+        return ProgressRecord(
+            drama: updatedDrama,
+            episode: episode,
+            seconds: seconds,
+            duration: duration,
+            completedEpisodes: completedEpisodes,
+            furthestEpisode: furthestEpisode,
+            updatedAt: updatedAt
+        )
+    }
+}
+
 enum SectionID: String, CaseIterable {
     case home = "精选", charts = "排行榜", saved = "我的收藏", collections = "我的系列", recent = "观看历史"
     case local = "本地播放"
@@ -171,7 +188,8 @@ final class Library {
     func progress(_ drama: Drama) -> ProgressRecord? { history.first { $0.drama.id == drama.id } }
 
     func record(_ drama: Drama, episode: Int, seconds: Double, duration: Double = 0) {
-        let existing = progress(drama)
+        let resolved = resolvedDrama(drama)
+        let existing = progress(resolved)
         let position = max(0, seconds)
         let total = max(0, duration)
         var completed = existing?.completedEpisodes ?? []
@@ -180,16 +198,16 @@ final class Library {
             else if position > 1 && position < total - 2 { completed.remove(episode) }
         }
         let updated = ProgressRecord(
-            drama: drama, episode: episode, seconds: position, duration: total,
+            drama: resolved, episode: episode, seconds: position, duration: total,
             completedEpisodes: completed, furthestEpisode: max(existing?.furthestEpisode ?? episode, episode)
         )
-        history.removeAll { $0.drama.id == drama.id }
+        history.removeAll { $0.drama.id == resolved.id }
         history.insert(updated, at: 0)
         history = Array(history.prefix(100))
         saveHistory()
         upsertSyncEntry(
             keyPath: \.history,
-            id: drama.id,
+            id: resolved.id,
             value: updated,
             updatedAt: updated.updatedAt
         )
@@ -198,28 +216,84 @@ final class Library {
     }
 
     func markCompleted(_ drama: Drama, episode: Int, duration: Double = 0) {
-        let existing = progress(drama)
+        let resolved = resolvedDrama(drama)
+        let existing = progress(resolved)
         var completed = existing?.completedEpisodes ?? []
         completed.insert(episode)
         let sameEpisode = existing?.episode == episode ? existing : nil
         let total = duration.isFinite && duration > 0 ? duration : (sameEpisode?.duration ?? 0)
         let position = total > 0 ? total : (sameEpisode?.seconds ?? 0)
         let updated = ProgressRecord(
-            drama: drama, episode: episode, seconds: position, duration: total,
+            drama: resolved, episode: episode, seconds: position, duration: total,
             completedEpisodes: completed, furthestEpisode: max(existing?.furthestEpisode ?? episode, episode)
         )
-        history.removeAll { $0.drama.id == drama.id }
+        history.removeAll { $0.drama.id == resolved.id }
         history.insert(updated, at: 0)
         history = Array(history.prefix(100))
         saveHistory()
         upsertSyncEntry(
             keyPath: \.history,
-            id: drama.id,
+            id: resolved.id,
             value: updated,
             updatedAt: updated.updatedAt
         )
         persistSyncState()
         notifySyncChange()
+    }
+
+    func updateHistoryCover(id: String, cover: String) {
+        guard !id.isEmpty, !cover.isEmpty else { return }
+        var changed = false
+        if let index = history.firstIndex(where: { $0.drama.id == id }),
+           history[index].drama.cover != cover {
+            history[index] = history[index].replacingCover(cover)
+            changed = true
+        }
+        if let index = favorites.firstIndex(where: { $0.id == id }),
+           favorites[index].cover != cover {
+            favorites[index].cover = cover
+            changed = true
+        }
+        for index in syncState.history.indices {
+            guard let record = syncState.history[index].value,
+                  record.drama.id == id, record.drama.cover != cover else { continue }
+            syncState.history[index].value = record.replacingCover(cover)
+            changed = true
+        }
+        for index in syncState.favorites.indices {
+            guard var drama = syncState.favorites[index].value,
+                  drama.id == id, drama.cover != cover else { continue }
+            drama.cover = cover
+            syncState.favorites[index].value = drama
+            changed = true
+        }
+        guard changed else { return }
+        persistLocalValues()
+        persistSyncState()
+        notifySyncChange()
+    }
+
+    private func resolvedDrama(_ drama: Drama) -> Drama {
+        guard drama.cover.isEmpty, let cover = knownCover(for: drama.id) else { return drama }
+        var resolved = drama
+        resolved.cover = cover
+        return resolved
+    }
+
+    private func knownCover(for id: String) -> String? {
+        if let cover = history.first(where: { $0.drama.id == id })?.drama.cover, !cover.isEmpty {
+            return cover
+        }
+        if let cover = favorites.first(where: { $0.id == id })?.cover, !cover.isEmpty {
+            return cover
+        }
+        for album in follows {
+            if album.id == id, !album.coverUrl.isEmpty { return album.coverUrl }
+            if let cover = album.seasons.first(where: { $0.seriesId == id && !$0.coverUrl.isEmpty })?.coverUrl {
+                return cover
+            }
+        }
+        return nil
     }
 
     func resumeEpisode(in episodes: [Episode], for drama: Drama) -> Episode? {

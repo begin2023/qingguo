@@ -1,5 +1,6 @@
 import SwiftUI
 import Openhongguo
+import UIKit
 
 extension Color {
     static let coral = Color(red: 0.96, green: 0.19, blue: 0.27)
@@ -54,8 +55,91 @@ enum PhoneTestEnvironment {
     }()
 }
 
+@MainActor
+final class PhoneOrientationController {
+    static let shared = PhoneOrientationController()
+
+    private var owner: UUID?
+
+    var supportedOrientations: UIInterfaceOrientationMask {
+        owner == nil ? .allButUpsideDown : .landscape
+    }
+
+    private init() {}
+
+    func isLocked(by owner: UUID) -> Bool {
+        self.owner == owner
+    }
+
+    func lock(owner: UUID) {
+        guard self.owner == nil || self.owner == owner else { return }
+        self.owner = owner
+        refreshSupportedOrientations()
+        requestGeometryUpdate(.landscape)
+    }
+
+    func unlock(owner: UUID) {
+        guard self.owner == owner else { return }
+        let target = unlockedTarget()
+        self.owner = nil
+        refreshSupportedOrientations()
+        requestGeometryUpdate(target)
+    }
+
+    func release(owner: UUID) {
+        guard self.owner == owner else { return }
+        unlock(owner: owner)
+    }
+
+    private func unlockedTarget() -> UIInterfaceOrientationMask {
+        switch UIDevice.current.orientation {
+        case .portrait, .portraitUpsideDown:
+            return .portrait
+        case .landscapeLeft, .landscapeRight:
+            return .landscape
+        default:
+            let interface = activeWindowScene?.interfaceOrientation
+            return interface == .portrait || interface == .portraitUpsideDown ? .portrait : .landscape
+        }
+    }
+
+    private func refreshSupportedOrientations() {
+        guard let scene = activeWindowScene else { return }
+        for window in scene.windows {
+            var controller = window.rootViewController
+            controller?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            while let presented = controller?.presentedViewController {
+                controller = presented
+                controller?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+        }
+    }
+
+    private func requestGeometryUpdate(_ mask: UIInterfaceOrientationMask) {
+        activeWindowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+            Diagnostics.record("orientation.update.failed", ["message": error.localizedDescription])
+        }
+    }
+
+    private var activeWindowScene: UIWindowScene? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+    }
+}
+
+@MainActor
+final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        PhoneOrientationController.shared.supportedOrientations
+    }
+}
+
 @main
 struct GuoguoApp: App {
+    @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var appDelegate
     @State private var library: Library?
     @State private var failed = false
     @AppStorage("appearance", store: PhoneTestEnvironment.store) private var appearance = Appearance.system

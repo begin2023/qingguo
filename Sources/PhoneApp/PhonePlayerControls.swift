@@ -81,6 +81,8 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     @State private var adjustmentToken = UUID()
     @State private var seekState: PhonePlayerSeek?
     @State private var seekToken = UUID()
+    @State private var orientationOwner = UUID()
+    @State private var orientationLocked = false
     @State private var originalBrightness: Double?
     @State private var lastAppliedBrightness: Double?
 
@@ -110,7 +112,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                     touchSurface(landscape: landscape).ignoresSafeArea()
                 }
                 if controlsVisible {
-                    controls
+                    controls(landscape: landscape)
                         .transition(.opacity)
                 }
                 if boosting {
@@ -205,6 +207,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         }
         .onChange(of: rate) { if !boosting { player.applyPlaybackRate(speed) } }
         .onAppear {
+            orientationLocked = PhoneOrientationController.shared.isLocked(by: orientationOwner)
             captureBrightnessBaseline()
             player.volume = Float(volume)
         }
@@ -212,6 +215,8 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             endBoost()
             cancelAdjustment()
             cancelSeek(restore: false)
+            PhoneOrientationController.shared.release(owner: orientationOwner)
+            orientationLocked = false
             restoreBrightnessIfUnchanged()
         }
     }
@@ -446,7 +451,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         self.lastAppliedBrightness = nil
     }
 
-    private var controls: some View {
+    private func controls(landscape: Bool) -> some View {
         ZStack {
             LinearGradient(colors: [.black.opacity(0.78), .clear, .clear, .black.opacity(0.9)],
                            startPoint: .top, endPoint: .bottom)
@@ -463,6 +468,9 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                     }
                     Spacer(minLength: 0)
                     header()
+                    if landscape {
+                        orientationLockButton
+                    }
                 }
                 .padding(.horizontal, 12).padding(.top, 4)
                 Spacer(minLength: 0)
@@ -511,6 +519,34 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         }
         .buttonStyle(.plain)
         .tint(.white)
+    }
+
+    private var orientationLockButton: some View {
+        Button {
+            if orientationLocked {
+                PhoneOrientationController.shared.unlock(owner: orientationOwner)
+            } else {
+                PhoneOrientationController.shared.lock(owner: orientationOwner)
+            }
+            orientationLocked = PhoneOrientationController.shared.isLocked(by: orientationOwner)
+            reveal()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: orientationLocked ? "lock.fill" : "lock.open")
+                Text(orientationLocked ? "已锁定" : "锁定横屏")
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .frame(minHeight: 36)
+            .background(
+                orientationLocked ? Color.coral : .white.opacity(0.14),
+                in: Capsule()
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(orientationLocked ? "解除横屏锁定" : "锁定横屏")
+        .accessibilityValue(orientationLocked ? "已锁定" : "未锁定")
+        .accessibilityIdentifier("playerOrientationLock")
     }
 
     private func icon(_ symbol: String) -> some View {

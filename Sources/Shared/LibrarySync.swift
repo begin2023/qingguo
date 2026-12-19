@@ -28,12 +28,73 @@ struct LibrarySyncSnapshot: Codable, Equatable, Sendable {
     )
 
     func merged(with incoming: LibrarySyncSnapshot) -> LibrarySyncSnapshot {
-        LibrarySyncSnapshot(
-            favorites: Self.merge(favorites, incoming.favorites),
-            follows: Self.merge(follows, incoming.follows),
-            history: Self.merge(history, incoming.history),
+        let mergedFavorites = Self.merge(favorites, incoming.favorites)
+        let mergedFollows = Self.merge(follows, incoming.follows)
+        let mergedHistory = Self.merge(history, incoming.history)
+        let covers = Self.coverLookup(
+            favorites: favorites + incoming.favorites,
+            follows: follows + incoming.follows,
+            history: history + incoming.history
+        )
+        return LibrarySyncSnapshot(
+            favorites: Self.fillCovers(mergedFavorites, covers: covers),
+            follows: mergedFollows,
+            history: Self.fillCovers(mergedHistory, covers: covers),
             search: Self.mergeSearch(search, incoming.search)
         )
+    }
+
+    private static func coverLookup(
+        favorites: [LibrarySyncEntry<Drama>],
+        follows: [LibrarySyncEntry<Album>],
+        history: [LibrarySyncEntry<ProgressRecord>]
+    ) -> [String: String] {
+        var covers: [String: String] = [:]
+        func add(_ id: String, _ cover: String) {
+            guard !id.isEmpty, !cover.isEmpty, covers[id] == nil else { return }
+            covers[id] = cover
+        }
+        for entry in favorites {
+            if let drama = entry.value { add(drama.id, drama.cover) }
+        }
+        for entry in follows {
+            guard let album = entry.value else { continue }
+            add(album.id, album.coverUrl)
+            for season in album.seasons {
+                add(season.seriesId, season.coverUrl)
+            }
+        }
+        for entry in history {
+            if let record = entry.value { add(record.drama.id, record.drama.cover) }
+        }
+        return covers
+    }
+
+    private static func fillCovers(
+        _ entries: [LibrarySyncEntry<Drama>],
+        covers: [String: String]
+    ) -> [LibrarySyncEntry<Drama>] {
+        entries.map { entry in
+            guard var drama = entry.value, drama.cover.isEmpty,
+                  let cover = covers[drama.id] else { return entry }
+            drama.cover = cover
+            var updated = entry
+            updated.value = drama
+            return updated
+        }
+    }
+
+    private static func fillCovers(
+        _ entries: [LibrarySyncEntry<ProgressRecord>],
+        covers: [String: String]
+    ) -> [LibrarySyncEntry<ProgressRecord>] {
+        entries.map { entry in
+            guard let record = entry.value, record.drama.cover.isEmpty,
+                  let cover = covers[record.drama.id] else { return entry }
+            var updated = entry
+            updated.value = record.replacingCover(cover)
+            return updated
+        }
     }
 
     private static func mergeSearch(

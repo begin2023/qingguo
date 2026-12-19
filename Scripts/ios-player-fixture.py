@@ -31,11 +31,15 @@ class PlayerFixture(BaseHTTPRequestHandler):
         if path == "/v1/info":
             self.respond({"name": "Test Mac", "protocolVersion": 1, "requiresPairing": False, "directConnect": True})
         elif path == "/v1/media":
-            self.respond({"items": [{"id": "demo", "name": "Demo.mp4", "relativePath": "Demo.mp4",
-                                     "size": len(clip), "modifiedAt": timestamp}]})
+            self.respond({"items": [
+                {"id": "demo", "name": "Demo.mp4", "relativePath": "Demo.mp4",
+                 "size": len(clip), "modifiedAt": timestamp},
+                {"id": "demo-2", "name": "Demo-2.mp4", "relativePath": "Demo-2.mp4",
+                 "size": len(clip), "modifiedAt": timestamp},
+            ]})
         elif path == "/v1/progress":
             self.respond({"items": records[-1:]})
-        elif path == "/v1/media/demo/stream":
+        elif re.fullmatch(r"/v1/media/(demo|demo-2)/stream", path):
             interval = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
             start = int(interval[1]) if interval else 0
             end = min(len(clip) - 1, int(interval[2])) if interval and interval[2] else len(clip) - 1
@@ -49,7 +53,10 @@ class PlayerFixture(BaseHTTPRequestHandler):
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(end - start + 1))
             self.end_headers()
-            self.wfile.write(clip[start:end + 1])
+            try:
+                self.wfile.write(clip[start:end + 1])
+            except BrokenPipeError:
+                pass
         else:
             self.send_error(404)
 
