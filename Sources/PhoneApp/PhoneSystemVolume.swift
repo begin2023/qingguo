@@ -6,17 +6,14 @@ import UIKit
 @MainActor
 final class PhoneSystemVolumeController {
     private weak var volumeView: MPVolumeView?
-    private weak var slider: UISlider?
 
     func attach(_ view: MPVolumeView) {
         volumeView = view
         view.showsVolumeSlider = true
-        resolveSlider()
     }
 
     func currentValue() -> Double {
-        resolveSlider()
-        if let slider {
+        if let slider = currentSlider() {
             return Double(slider.value)
         }
         return Double(AVAudioSession.sharedInstance().outputVolume)
@@ -25,8 +22,7 @@ final class PhoneSystemVolumeController {
     @discardableResult
     func setValue(_ value: Double) -> Double {
         let clamped = min(1, max(0, value))
-        resolveSlider()
-        guard let slider else {
+        guard let slider = currentSlider() else {
             return Double(AVAudioSession.sharedInstance().outputVolume)
         }
         slider.setValue(Float(clamped), animated: false)
@@ -34,12 +30,10 @@ final class PhoneSystemVolumeController {
         return Double(slider.value)
     }
 
-    private func resolveSlider() {
-        guard let volumeView else { return }
-        if slider == nil {
-            volumeView.layoutIfNeeded()
-            slider = Self.findSlider(in: volumeView)
-        }
+    private func currentSlider() -> UISlider? {
+        guard let volumeView else { return nil }
+        volumeView.layoutIfNeeded()
+        return Self.findSlider(in: volumeView)
     }
 
     private static func findSlider(in view: UIView) -> UISlider? {
