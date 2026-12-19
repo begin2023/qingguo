@@ -14,6 +14,7 @@ struct LocalWatchView: View {
     @ViewState private var mode = PictureMode.fit
     @ViewState private var player = AVPlayer()
     @ViewState private var attempt = UUID()
+    @ViewState private var automaticFile: URL?
     @ViewState private var ended = false
     @ViewState private var ready = false
     @ViewState private var preparing = false
@@ -27,6 +28,7 @@ struct LocalWatchView: View {
     @FocusState private var sidebarSearching: Bool
 
     private var file: URL { playlist.files[index].url }
+    private var automatic: Bool { automaticFile == file }
     private var queueFiles: [LocalVideo] { queue ?? playlist.files }
     private var sidebarFiles: [LocalVideo] {
         let terms = sidebarQuery.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -50,9 +52,12 @@ struct LocalWatchView: View {
         let target = activeQueue[current - 1]
         return { play(target) }
     }
-    private var next: (() -> Void)? {
+    private var nextVideo: LocalVideo? {
         guard let current = queueIndex, current + 1 < activeQueue.count else { return nil }
-        let target = activeQueue[current + 1]
+        return activeQueue[current + 1]
+    }
+    private var next: (() -> Void)? {
+        guard let target = nextVideo else { return nil }
         return { play(target) }
     }
 
@@ -115,7 +120,7 @@ struct LocalWatchView: View {
             play()
         }
         .onChange(of: playlist.files.count) {
-            if ended && autoplay { next?() }
+            if ended { advanceIfNeeded() }
         }
         .onChange(of: playbackRate) {
             player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
@@ -164,15 +169,17 @@ struct LocalWatchView: View {
                 }
                 .onAppear { retryFocused = true }
             } else if ready {
-                VideoControls(player: player, attempt: attempt, online: nil, previous: previous,
+                VideoControls(player: player, attempt: attempt, automatic: automatic, online: nil, previous: previous,
                               next: next, ended: $ended, mode: $mode, playbackRate: $playbackRate,
                               volume: $volume, muted: $muted).id(attempt)
             } else {
-                ProgressView("正在打开视频")
+                PlaybackLoading(automatic: automatic) {
+                    ProgressView("正在打开视频")
+                }.id(attempt)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if window.fullscreen && !ready {
+            if window.fullscreen && !ready && (!automatic || failed) {
                 Button { window.toggleFullscreen() } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                     .foregroundStyle(.white).help("退出全屏").padding(22)
             }
@@ -221,12 +228,18 @@ struct LocalWatchView: View {
                 playlist.record(loadedFile, seconds: duration, duration: duration, completed: true)
             }
             ended = true
-            if autoplay { next?() }
+            advanceIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { notification in
             guard let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
             fail()
         }
+    }
+
+    private func advanceIfNeeded() {
+        guard autoplay, let nextVideo else { return }
+        automaticFile = nextVideo.url
+        play(nextVideo)
     }
 
     private func play(_ video: LocalVideo) {
@@ -235,6 +248,7 @@ struct LocalWatchView: View {
     }
 
     private func play() {
+        if !automatic || failed { automaticFile = nil }
         stop()
         failed = false
         ended = false

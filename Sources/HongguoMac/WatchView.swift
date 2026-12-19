@@ -17,6 +17,7 @@ struct WatchView: View {
     @ViewState private var length = 0
     @ViewState private var failure: String?
     @ViewState private var request = UUID()
+    @ViewState private var automatic = false
     @ViewState private var expanded = false
     @ViewState private var available: [Int] = []
     @ViewState private var resumePaused = false
@@ -74,27 +75,29 @@ struct WatchView: View {
                                                           definition: movie.definition, resolutions: available,
                                                           episodes: episodes, current: current,
                                                           progress: library.progress(drama), select: select, quality: $quality)
-                        VideoControls(player: player, attempt: request, online: online,
+                        VideoControls(player: player, attempt: request, automatic: automatic, online: online,
                                       previous: previous.map { episode in { select(episode) } },
                                       next: next.map { episode in { select(episode) } }, ended: $ended, mode: $mode,
-                                      playbackRate: $playbackRate, volume: $volume, muted: $muted)
+                                      playbackRate: $playbackRate, volume: $volume, muted: $muted).id(request)
                         if buffering { ProgressView("正在缓冲").allowsHitTesting(false) }
                     } else {
-                        VStack(spacing: 16) {
-                            ProgressView().controlSize(.small)
-                            Text(current == nil ? "正在加载选集" : "正在准备第 \(current?.number ?? 1) 集")
-                            if download > 0 {
-                                ProgressView(value: download).tint(.gray).frame(width: 208)
-                                Text("已缓存约 \(Int(download * Double(length))) 秒 · \(Int(download * 100))%")
-                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        PlaybackLoading(automatic: automatic) {
+                            VStack(spacing: 16) {
+                                ProgressView().controlSize(.small)
+                                Text(current == nil ? "正在加载选集" : "正在准备第 \(current?.number ?? 1) 集")
+                                if download > 0 {
+                                    ProgressView(value: download).tint(.gray).frame(width: 208)
+                                    Text("已缓存约 \(Int(download * Double(length))) 秒 · \(Int(download * 100))%")
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
                             }
-                        }
+                        }.id(request)
                     }
                 }
                 .environment(\.colorScheme, .dark)
                 .clipShape(RoundedRectangle(cornerRadius: window.fullscreen ? 0 : 16))
                 .overlay(alignment: .bottomTrailing) {
-                    if window.fullscreen && !ready {
+                    if window.fullscreen && !ready && (!automatic || failure != nil) {
                         Button { window.toggleFullscreen() } label: { Image(systemName: "arrow.down.right.and.arrow.up.left") }
                             .foregroundStyle(.white).help("退出全屏").padding(22)
                     }
@@ -138,7 +141,7 @@ struct WatchView: View {
             ended = true
             if autoplay, let next {
                 Diagnostics.record("player.autoplay", attempt: request, ["next": String(next.number)])
-                select(next)
+                switchEpisode(to: next, automatically: true)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { notification in
@@ -263,7 +266,12 @@ struct WatchView: View {
             if failure != nil { reload("retry") }
             return
         }
+        switchEpisode(to: episode, automatically: false)
+    }
+
+    private func switchEpisode(to episode: Episode, automatically: Bool) {
         reload("episode", keeping: episode.id)
+        automatic = automatically
         current = episode
         available = []
     }
@@ -271,6 +279,7 @@ struct WatchView: View {
     private func reload(_ reason: String, paused: Bool = false, keeping episodeID: String? = nil) {
         let previousAttempt = request
         stop(keeping: episodeID)
+        automatic = false
         failure = nil
         resumePaused = paused
         request = UUID()
@@ -345,7 +354,7 @@ struct WatchView: View {
                record.seconds > 1, record.seconds + 2 >= duration {
                 library.markCompleted(drama, episode: current.number, duration: duration)
                 if let next {
-                    select(next)
+                    switchEpisode(to: next, automatically: true)
                     return
                 }
             }

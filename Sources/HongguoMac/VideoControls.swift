@@ -6,6 +6,25 @@ enum PictureMode: String {
     case fit, stretch
 }
 
+struct PlaybackLoading<Content: View>: View {
+    let automatic: Bool
+    @ViewBuilder let content: () -> Content
+    @ViewState private var delayed = false
+
+    var body: some View {
+        ZStack {
+            if !automatic { content() }
+            else if delayed { ProgressView().controlSize(.small) }
+        }
+        .task {
+            guard automatic else { return }
+            do { try await Task.sleep(for: .seconds(1)) }
+            catch { return }
+            delayed = true
+        }
+    }
+}
+
 struct VideoControls: View {
     struct Online {
         let seriesID: String
@@ -25,6 +44,7 @@ struct VideoControls: View {
 
     let player: AVPlayer
     let attempt: UUID
+    let automatic: Bool
     let online: Online?
     let previous: (() -> Void)?
     let next: (() -> Void)?
@@ -42,11 +62,12 @@ struct VideoControls: View {
         let end = buffered.first(where: { $0.contains(seconds) })?.upperBound ?? seconds
         return Int(max(0, end - seconds))
     }
-    @ViewState private var lastMotion = Date()
+    @ViewState private var lastMotion = Date.distantPast
+    @ViewState private var initialPointer = NSEvent.mouseLocation
     @ViewState private var hoveringVideo = false
     @ViewState private var cursorHidden = false
     @ViewState private var hoveringControls = false
-    @ViewState private var visible = true
+    @ViewState private var visible = false
     @ViewState private var compact = false
     @ViewState private var activePanel: PlayerPanel?
     @FocusState private var focusedTrigger: PlayerPanel?
@@ -137,14 +158,16 @@ struct VideoControls: View {
             Diagnostics.record("danmaku.toggle", attempt: attempt, ["enabled": String(danmakuEnabled)])
         }
         .onContinuousHover { phase in
-            setCursorHidden(false)
             switch phase {
             case .active:
                 hoveringVideo = true
+                if automatic && lastMotion == .distantPast && NSEvent.mouseLocation == initialPointer { return }
+                setCursorHidden(false)
                 lastMotion = Date()
                 visible = true
             case .ended:
                 hoveringVideo = false
+                setCursorHidden(false)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
@@ -155,6 +178,7 @@ struct VideoControls: View {
             setCursorHidden(false)
         }
         .onAppear {
+            if !automatic { lastMotion = Date() }
             player.volume = Float(volume)
             player.isMuted = muted
             player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))
