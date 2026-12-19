@@ -243,7 +243,7 @@ struct LocalVideoList: View {
     private var deleteOverlay: some View {
         if let deletePrompt {
             ZStack {
-                Color.black.opacity(scheme == .dark ? 0.44 : 0.26)
+                Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { self.deletePrompt = nil }
                 switch deletePrompt {
