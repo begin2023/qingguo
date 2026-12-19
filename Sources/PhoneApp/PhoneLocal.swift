@@ -71,7 +71,7 @@ struct PhoneLocal: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
                 if !library.files.isEmpty {
                     listing
                 } else if library.isLoading {
@@ -163,7 +163,7 @@ struct PhoneLocal: View {
         .alert("本地视频", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("知道了", role: .cancel) {}
         } message: { Text(message ?? "") }
-        .fullScreenCover(item: $playing) { queue in
+        .phonePlayerCover(item: $playing) { queue in
             PhoneLocalPlayer(library: library, videos: queue.videos, first: queue.first)
         }
     }

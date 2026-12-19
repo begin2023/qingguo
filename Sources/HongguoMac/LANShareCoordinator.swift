@@ -10,8 +10,12 @@ final class LANShareCoordinator {
     private var sharingActivity: NSObjectProtocol?
     private(set) var isRunning = false
 
-    init(deviceName: String = Host.current().localizedName ?? "轻果 Mac") {
-        handler = LANServerRequestHandler(deviceName: deviceName, requiresApproval: false)
+    convenience init(deviceName: String = Host.current().localizedName ?? "轻果 Mac") {
+        self.init(handler: LANServerRequestHandler(deviceName: deviceName, requiresApproval: false))
+    }
+
+    init(handler: LANServerRequestHandler) {
+        self.handler = handler
         server = LANServer(handler: handler)
     }
 
@@ -174,7 +178,6 @@ final class LANShareCoordinator {
     private func applyRemoteProgress(mediaID: String, progress: LANServerProgress) {
         guard let playlist, let url = handler.mediaURL(forMediaID: mediaID) else { return }
         guard progress.updatedBy != "mac" else { return }
-        guard playlist.current == nil else { return }
         if let local = playlist.progress(for: url), local.updatedAt > progress.updatedAt { return }
         isApplyingRemoteProgress = true
         defer { isApplyingRemoteProgress = false }

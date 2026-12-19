@@ -489,6 +489,55 @@ struct LANServerTests {
         #expect(restored.handle(auth(added.token, path: "/v1/media")).status == 200)
     }
 
+    @MainActor
+    @Test func pausedMacPreservesPhoneProgressUntilPlaybackResumes() async throws {
+        let root = try temporaryRoot().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clip = root.appending(path: "handoff.mp4")
+        try Data("video".utf8).write(to: clip)
+        let store = LocalPlaybackStore(directory: root)
+        let playlist = LocalPlaylist(store: store, restorePaths: false)
+        playlist.open(files: [clip])
+        let suite = "handoff-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let library = Library(client: try .create(), defaults: defaults)
+        let handler = LANServerRequestHandler(roots: [clip], store: .memory)
+        let coordinator = LANShareCoordinator(handler: handler)
+        coordinator.bind(library: library, playlist: playlist)
+        let phone = try connect(handler)
+        let mediaID = try #require(handler.mediaID(for: clip))
+        var checkpoint = LocalPlaybackCheckpoint()
+        checkpoint.record(playlist, file: clip, seconds: 15, duration: 100)
+        checkpoint.record(playlist, file: clip, seconds: 17, duration: 100)
+        #expect(handler.progressRecords.first?.revision == 2)
+
+        for revision in 2...4 {
+            let position = Double(revision * 10)
+            let update = try JSONSerialization.data(withJSONObject: [
+                "mediaID": mediaID, "seconds": position, "duration": 100,
+                "completed": false, "baseRevision": revision
+            ])
+            let response = handler.handle(auth(phone.token, method: "POST", path: "/v1/progress", body: update))
+            #expect(response.status == 200)
+            for _ in 0..<50 where playlist.progress(for: clip)?.seconds != position {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(playlist.current == 0)
+            #expect(store.load().progress[clip.path]?.seconds == position)
+            checkpoint.record(playlist, file: clip, seconds: 17, duration: 100)
+            #expect(handler.progressRecords.first?.revision == revision + 1)
+            #expect(handler.progressRecords.first?.updatedBy == phone.deviceID)
+            #expect(checkpoint.resumePosition(playlist, file: clip, seconds: 17, duration: 100) == position)
+        }
+
+        #expect(checkpoint.resumePosition(playlist, file: clip, seconds: 9, duration: 100) == nil)
+        checkpoint.record(playlist, file: clip, seconds: 9, duration: 100)
+        #expect(handler.progressRecords.first?.seconds == 9)
+        #expect(handler.progressRecords.first?.revision == 6)
+        #expect(handler.progressRecords.first?.updatedBy == "mac")
+    }
+
     @Test func progressCallbackAndLocalProgressBridge() throws {
         final class Recorder: @unchecked Sendable {
             private let lock = NSLock()

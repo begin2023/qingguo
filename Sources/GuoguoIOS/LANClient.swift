@@ -47,6 +47,19 @@ struct LANRemoteProgress: Codable, Hashable, Sendable {
     var updatedBy: String
 }
 
+@MainActor
+final class LANPlaybackPosition {
+    let mediaID: String
+    let serverID: String
+    var record: LANRemoteProgress?
+
+    init(mediaID: String, serverID: String, record: LANRemoteProgress?) {
+        self.mediaID = mediaID
+        self.serverID = serverID
+        self.record = record
+    }
+}
+
 enum LANClientError: LocalizedError, Equatable {
     case invalidServer
     case offline
@@ -209,6 +222,7 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
     private var services: [String: NetService] = [:]
     private var resolved: [String: LANRemoteServer] = [:]
     private var connectionTask: Task<Void, Never>?
+    @ObservationIgnored private var progressWrite: Task<Result<LANRemoteProgress, LANClientError>, Never>?
     private var activeToken: String?
     private var activeDeviceID: String?
     private var activeServer: LANRemoteServer?
@@ -340,27 +354,77 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
         }
     }
 
-    func saveProgress(mediaID: String, seconds: Double, duration: Double, completed: Bool) async -> Result<LANRemoteProgress, LANClientError> {
-        guard let server = selectedServer, let token = activeToken else { return .failure(.offline) }
-        let baseRevision = progress[mediaID]?.revision
+    private func fetchProgress(server: LANRemoteServer, token: String) async throws -> [String: LANRemoteProgress] {
+        let response = try await request(server, path: "/v1/progress", method: "GET", token: token)
+        if response.status == 401 { throw LANClientError.unauthorized }
+        guard response.status == 200 else { throw LANClientError.invalidResponse }
+        let list = try LANJSON.decoder().decode(LANProgressListResponse.self, from: response.data)
+        return Dictionary(list.items.map { ($0.mediaID, $0) }, uniquingKeysWith: { first, second in
+            first.revision >= second.revision ? first : second
+        })
+    }
+
+    func playbackPosition(for mediaID: String) async throws -> LANPlaybackPosition {
+        guard let server = selectedServer, let token = activeToken else { throw LANClientError.offline }
+        _ = await progressWrite?.value
+        try Task.checkCancellation()
+        let records = try await fetchProgress(server: server, token: token)
+        try Task.checkCancellation()
+        guard selectedServerID == server.id, activeToken == token else { throw LANClientError.offline }
+        progress[mediaID] = records[mediaID]
+        return LANPlaybackPosition(mediaID: mediaID, serverID: server.id, record: records[mediaID])
+    }
+
+    func saveProgress(
+        _ position: LANPlaybackPosition, seconds: Double, duration: Double, completed: Bool,
+        replacing conflict: LANRemoteProgress? = nil
+    ) -> Task<Result<LANRemoteProgress, LANClientError>, Never> {
+        let previous = progressWrite
+        let write = Task<Result<LANRemoteProgress, LANClientError>, Never> {
+            _ = await previous?.value
+            guard let server = selectedServer, server.id == position.serverID,
+                  let token = activeToken else { return .failure(.offline) }
+            if conflict == nil, let record = position.record, record.completed == completed,
+               abs(record.seconds - seconds) < 0.01, abs(record.duration - duration) < 0.01 {
+                return .success(record)
+            }
+            let result = await postProgress(
+                server: server, token: token, mediaID: position.mediaID,
+                seconds: seconds, duration: duration, completed: completed,
+                baseRevision: conflict?.revision ?? position.record?.revision ?? 0
+            )
+            if case .success(let saved) = result { position.record = saved }
+            return result
+        }
+        progressWrite = write
+        return write
+    }
+
+    private func postProgress(
+        server: LANRemoteServer, token: String, mediaID: String,
+        seconds: Double, duration: Double, completed: Bool, baseRevision: Int
+    ) async -> Result<LANRemoteProgress, LANClientError> {
         do {
-            var payload: [String: Any] = [
+            let payload: [String: Any] = [
                 "mediaID": mediaID,
                 "seconds": seconds,
                 "duration": duration,
-                "completed": completed
+                "completed": completed,
+                "baseRevision": baseRevision
             ]
-            if let baseRevision { payload["baseRevision"] = baseRevision }
             let body = try JSONSerialization.data(withJSONObject: payload)
             let response = try await request(server, path: "/v1/progress", method: "POST", body: body, token: token)
+            guard selectedServerID == server.id, activeToken == token else { return .failure(.offline) }
             if response.status == 200 {
                 let saved = try LANJSON.decoder().decode(LANRemoteProgress.self, from: response.data)
+                guard saved.mediaID == mediaID else { return .failure(.invalidResponse) }
                 progress[mediaID] = saved
                 return .success(saved)
             }
             if response.status == 409 {
                 let conflict = try LANJSON.decoder().decode(LANConflictResponse.self, from: response.data)
-                if let current = conflict.current {
+                if let current = conflict.current, current.mediaID == mediaID {
+                    progress[mediaID] = current
                     return .failure(.conflict(current))
                 }
             }
@@ -373,32 +437,6 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
         } catch {
             return .failure(.offline)
         }
-    }
-
-    func forceSaveProgress(mediaID: String, seconds: Double, duration: Double, completed: Bool, revision: Int) async -> Result<LANRemoteProgress, LANClientError> {
-        guard let server = selectedServer, let token = activeToken else { return .failure(.offline) }
-        do {
-            let body = try JSONSerialization.data(withJSONObject: [
-                "mediaID": mediaID, "seconds": seconds, "duration": duration,
-                "completed": completed, "baseRevision": revision
-            ])
-            let response = try await request(server, path: "/v1/progress", method: "POST", body: body, token: token)
-            guard response.status == 200 else {
-                if response.status == 401 {
-                    clearCredential(for: server)
-                }
-                return .failure(.server(serverMessage(response.data, fallback: "保存观看进度失败。")))
-            }
-            let saved = try LANJSON.decoder().decode(LANRemoteProgress.self, from: response.data)
-            progress[mediaID] = saved
-            return .success(saved)
-        } catch {
-            return .failure(.offline)
-        }
-    }
-
-    func adopt(_ record: LANRemoteProgress) {
-        progress[record.mediaID] = record
     }
 
     func exchangeLibrary(
@@ -546,12 +584,8 @@ final class LANPhoneClient: NSObject, @preconcurrency NetServiceBrowserDelegate,
             throw LANClientError.server(serverMessage(list.data, fallback: "读取 Mac 视频列表失败。"))
         }
         let decoded = try LANJSON.decoder().decode(LANMediaListResponse.self, from: list.data)
-        let progressResponse = try await request(server, path: "/v1/progress", method: "GET", token: token)
-        var records: [String: LANRemoteProgress] = [:]
-        if progressResponse.status == 200,
-           let saved = try? LANJSON.decoder().decode(LANProgressListResponse.self, from: progressResponse.data) {
-            records = Dictionary(uniqueKeysWithValues: saved.items.map { ($0.mediaID, $0) })
-        }
+        _ = await progressWrite?.value
+        let records = try await fetchProgress(server: server, token: token)
         try Task.checkCancellation()
         selectedServerID = server.id
         activeServer = server

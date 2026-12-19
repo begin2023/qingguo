@@ -53,6 +53,7 @@ struct VideoControls: View {
     @Binding var playbackRate: Double
     @Binding var volume: Double
     @Binding var muted: Bool
+    var resumePosition: (() -> Double?)? = nil
     @Environment(WindowState.self) private var window
     @ViewState private var seconds: Double = 0
     @ViewState private var duration: Double = 0
@@ -447,6 +448,8 @@ struct VideoControls: View {
                 Diagnostics.record("player.replay", attempt: attempt)
                 ended = false
                 player.seek(to: .zero)
+            } else if let target = resumePosition?() {
+                seek(to: target)
             }
             player.play()
         } else { player.pause() }

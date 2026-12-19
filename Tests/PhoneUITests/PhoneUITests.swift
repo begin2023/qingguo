@@ -587,6 +587,33 @@ final class PhoneUITests: XCTestCase {
                   timeout: 4, message: "横屏右滑后播放器没有跳到目标时间")
     }
 
+    @MainActor func testInteractivePlayerReturn() {
+        let app = launch(localFiles: true)
+        defer { rotate(app, to: .portrait) }
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons["localVideoRow"].firstMatch
+        let close = app.buttons["关闭本地播放"]
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            let pause = app.buttons["暂停"]
+            XCTAssertTrue(pause.waitForExistence(timeout: 10))
+            pause.tap()
+            rotate(app, to: orientation)
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.012, dy: 0.45))
+            let short = start.withOffset(CGVector(dx: 46, dy: 0))
+            start.press(forDuration: 0.05, thenDragTo: short, withVelocity: .slow, thenHoldForDuration: 0.3)
+            XCTAssertTrue(close.isHittable)
+            XCTAssertLessThan(close.frame.midX, app.frame.width * 0.15)
+            XCTAssertFalse(app.descendants(matching: .any)["playerSeek"].exists)
+            let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.45))
+            start.press(forDuration: 0.05, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 0.7)
+            XCTAssertTrue(close.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(row.waitForExistence(timeout: 3))
+            XCTAssertTrue(row.isHittable)
+        }
+    }
+
     @MainActor func testLocalPlaylistAndPlayer() throws {
         let app = launch(localFiles: true)
         app.tabBars.buttons["本地"].tap()
@@ -624,6 +651,56 @@ final class PhoneUITests: XCTestCase {
         edgeSwipeBack(app)
         XCTAssertTrue(app.staticTexts["localTitle"].waitForExistence(timeout: 5),
                       "本地播放器不支持左边缘右滑退出")
+    }
+
+    @MainActor func testPausedMacHandoffWhenConfigured() throws {
+        guard let value = ProcessInfo.processInfo.environment["GUOGUO_HANDOFF_PORT"],
+              let port = UInt16(value), port > 0 else { throw XCTSkip("需要进度接力测试服务") }
+        let app = launch(fixturePort: port)
+        app.tabBars.buttons["本地"].tap()
+        app.buttons["localFromMac"].tap()
+        let rows = app.buttons.matching(identifier: "lanMediaRow")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
+        rows.firstMatch.tap()
+        let elapsed = app.staticTexts["playerElapsed"]
+        let pause = app.buttons["暂停"]
+        let keep = app.buttons["保留手机进度"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 10))
+        waitUntil(NSPredicate(format: "label >= %@", "00:15"), for: elapsed,
+                  timeout: 2, message: "没有从 Mac 刚暂停的位置续播")
+        capture("handoff-resume")
+        XCTAssertFalse(keep.waitForExistence(timeout: 11), "暂停的 Mac 不应反复抢回播放进度")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 4))
+        pause.tap()
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 4))
+        XCTAssertGreaterThanOrEqual(elapsed.label, "00:25")
+        app.buttons["播放"].tap()
+        waitUntil(NSPredicate(format: "label >= %@", "00:35"), for: elapsed,
+                  timeout: 3, message: "暂停后继续播放没有接上 Mac 的新位置")
+        XCTAssertFalse(keep.exists)
+        edgeSwipeBack(app)
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+        rows.element(boundBy: 1).tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        XCTAssertTrue(keep.waitForExistence(timeout: 4))
+        keep.tap()
+        let updated = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "00:20")).firstMatch
+        XCTAssertTrue(updated.waitForExistence(timeout: 4), "再次冲突时应显示最新 Mac 位置")
+        capture("handoff-new-conflict")
+        keep.tap()
+        XCTAssertTrue(keep.waitForNonExistence(timeout: 5), "确认后仍使用旧进度版本")
+        XCTAssertTrue(pause.waitForExistence(timeout: 3))
+        pause.tap()
+        let useMac = app.buttons["使用 Mac 进度"]
+        XCTAssertTrue(useMac.waitForExistence(timeout: 5))
+        useMac.tap()
+        waitUntil(NSPredicate(format: "label >= %@", "00:30"), for: elapsed,
+                  timeout: 3, message: "选择使用 Mac 进度后没有跳转")
+        XCTAssertTrue(pause.waitForExistence(timeout: 3))
+        edgeSwipeBack(app)
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
     }
 
     @MainActor func testLoopbackPlayerWhenConfigured() throws {

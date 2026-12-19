@@ -94,9 +94,9 @@ struct PhoneLANView: View {
                 return
             }
             #endif
-            client.start()
+            if PhoneTestEnvironment.lanEnabled { client.start() }
         }
-        .fullScreenCover(item: $playing, onDismiss: { client.refresh() }) { media in
+        .phonePlayerCover(item: $playing, onDismiss: { client.refresh() }) { media in
             LANRemotePlayer(client: client, videos: client.media, first: media)
         }
         .alert(item: $deleteAlert) { alert in
@@ -406,9 +406,8 @@ private struct LANRemotePlayer: View {
     @State private var resumeAfterScrub = false
     @State private var panel: PhonePlayerPanel?
     @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = 1.0
-    @State private var saving = false
+    @State private var playbackPosition: LANPlaybackPosition?
     @State private var lastSaved = Date()
-    @State private var syncBlocked = false
     @State private var conflict: LANRemoteProgress?
     @State private var conflictSaving = false
     @State private var notice: String?
@@ -427,6 +426,7 @@ private struct LANRemotePlayer: View {
 
     private var media: LANRemoteMedia { videos[index] }
     private var multipleVideos: Bool { videos.count > 1 }
+    private var syncBlocked: Bool { conflict != nil }
 
     var body: some View {
         PhonePlayerStage(
@@ -511,14 +511,15 @@ private struct LANRemotePlayer: View {
             }
         }
         .foregroundStyle(.white)
-        .onAppear { load() }
+        .task(id: requestToken) { await preparePlayback(requestToken) }
         .onDisappear {
-            saveOnExit()
+            save(completed: ended)
+            ready = false
             player.pause()
             player.replaceCurrentItem(with: nil)
         }
         .onChange(of: phase) {
-            if phase != .active {
+            if phase != .active && player.timeControlStatus != .paused {
                 player.pause()
                 save()
             }
@@ -527,22 +528,11 @@ private struct LANRemotePlayer: View {
             tick()
         }
         .onReceive(player.publisher(for: \.currentItem?.status).receive(on: RunLoop.main)) { status in
-            guard let status else { return }
+            guard let status, status == player.currentItem?.status else { return }
             if status == .failed {
                 failed = player.currentItem?.error?.localizedDescription ?? "无法播放这个视频。"
             }
-            if status == .readyToPlay, !ready, failed == nil {
-                ready = true
-                let total = player.currentItem?.duration.seconds ?? 0
-                if total.isFinite, total > 0 { duration = total }
-                if let record = client.progress(for: media.id), !record.completed,
-                   record.seconds > 1, duration > 0, record.seconds + 5 < duration {
-                    player.seek(to: CMTime(seconds: record.seconds, preferredTimescale: 600),
-                                toleranceBefore: .zero, toleranceAfter: .zero)
-                }
-                player.applyPlaybackRate(PlaybackRate.resolve(rate))
-                if phase == .active && !syncBlocked { player.play() }
-            }
+            if status == .readyToPlay { startIfReady() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
@@ -562,13 +552,16 @@ private struct LANRemotePlayer: View {
             Text("另一台设备更新了观看进度").font(.headline)
             Text("Mac 上的位置是 \(clock(record.seconds))。要使用哪一个位置继续？")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if let notice {
+                Text(notice).font(.footnote).foregroundStyle(.orange)
+            }
             HStack {
                 Button("使用 Mac 进度") {
                     useRemote(record)
                 }
                 .buttonStyle(.bordered).disabled(conflictSaving)
                 Button("保留手机进度") {
-                    keepLocal(record)
+                    save(completed: ended, replacing: record)
                 }
                 .buttonStyle(.borderedProminent).tint(.coral).disabled(conflictSaving)
             }
@@ -579,6 +572,8 @@ private struct LANRemotePlayer: View {
     }
 
     private func load() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
         requestToken = UUID()
         ready = false
         failed = nil
@@ -587,11 +582,13 @@ private struct LANRemotePlayer: View {
         duration = 0
         scrubbing = false
         resumeAfterScrub = false
-        saving = false
+        playbackPosition = nil
         conflictSaving = false
-        syncBlocked = false
         conflict = nil
         notice = nil
+    }
+
+    private func preparePlayback(_ token: UUID) async {
         guard let url = client.streamURL(for: media), let authorization = client.authorizationHeader else {
             failed = "这台 Mac 的连接信息已失效，请返回重新连接。"
             return
@@ -602,9 +599,33 @@ private struct LANRemotePlayer: View {
         let asset = AVURLAsset(url: url, options: [
             "AVURLAssetHTTPHeaderFieldsKey": ["Authorization": authorization]
         ])
-        player.pause()
         player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+        do {
+            let position = try await client.playbackPosition(for: media.id)
+            guard requestToken == token, !Task.isCancelled else { return }
+            playbackPosition = position
+            startIfReady()
+        } catch {
+            guard requestToken == token, !Task.isCancelled else { return }
+            failed = "无法获取最新进度，请检查 Mac 连接后重试。"
+        }
+    }
+
+    private func startIfReady() {
+        guard let playbackPosition, let item = player.currentItem, item.status == .readyToPlay,
+              !ready, failed == nil else { return }
+        ready = true
+        let total = item.duration.seconds
+        if total.isFinite, total > 0 { duration = total }
+        if let record = playbackPosition.record, !record.completed,
+           record.seconds > 1, record.seconds + 5 < duration {
+            seconds = record.seconds
+            player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+                        toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        player.applyPlaybackRate(PlaybackRate.resolve(rate))
         lastSaved = Date()
+        if phase == .active { player.play() }
     }
 
     private func jump(to target: Int) {
@@ -622,8 +643,20 @@ private struct LANRemotePlayer: View {
         } else if player.timeControlStatus != .paused {
             player.pause()
             save()
-        } else if !syncBlocked {
-            player.play()
+        } else if ready, !syncBlocked, let position = playbackPosition {
+            let item = player.currentItem
+            let pausedAt = player.currentTime()
+            Task {
+                let latest = try? await client.playbackPosition(for: position.mediaID)
+                guard ready, player.currentItem === item, player.timeControlStatus == .paused,
+                      phase == .active, !scrubbing, !syncBlocked, player.currentTime() == pausedAt else { return }
+                if latest?.serverID == position.serverID, let record = latest?.record,
+                   record.revision > (position.record?.revision ?? 0) {
+                    useRemote(record)
+                } else {
+                    player.play()
+                }
+            }
         }
     }
 
@@ -644,7 +677,7 @@ private struct LANRemotePlayer: View {
                     player.play()
                 }
             }
-            save()
+            save(seekTarget: seconds)
         }
     }
 
@@ -663,86 +696,52 @@ private struct LANRemotePlayer: View {
         }
     }
 
-    private func save(completed: Bool = false) {
-        guard ready, failed == nil, !syncBlocked, !saving, duration > 0 else { return }
-        let position = completed ? duration : seconds
-        let total = duration
-        let mediaID = media.id
+    private func save(completed: Bool = false, replacing record: LANRemoteProgress? = nil, seekTarget: Double? = nil) {
+        guard ready, let playbackPosition, failed == nil, !conflictSaving, duration > 0,
+              !syncBlocked || record != nil else { return }
         let token = requestToken
-        saving = true
+        conflictSaving = record != nil
         lastSaved = Date()
+        let position = seekTarget ?? player.currentTime().seconds
+        let write = client.saveProgress(
+            playbackPosition, seconds: completed ? duration : (position.isFinite ? max(0, position) : seconds),
+            duration: duration, completed: completed, replacing: record
+        )
         Task {
-            let result = await client.saveProgress(
-                mediaID: mediaID, seconds: position, duration: total, completed: completed
-            )
-            guard token == requestToken else { return }
-            saving = false
+            let result = await write.value
+            guard token == requestToken, ready else { return }
+            conflictSaving = false
             switch result {
             case .success:
                 notice = nil
-                if completed { ended = true }
+                if record != nil {
+                    conflict = nil
+                    if phase == .active && !completed { player.play() }
+                }
             case .failure(.conflict(let current)):
                 panel = nil
-                syncBlocked = true
+                notice = nil
                 conflict = current
                 player.pause()
             case .failure(.unauthorized):
+                conflict = nil
                 failed = LANClientError.unauthorized.localizedDescription
             case .failure(let error):
-                notice = "暂时无法保存进度，播放不受影响。\(error.localizedDescription)"
+                notice = "暂时无法保存进度。\(error.localizedDescription)"
             }
-        }
-    }
-
-    private func saveOnExit() {
-        guard ready, failed == nil, !syncBlocked, duration > 0 else { return }
-        let position = ended ? duration : seconds
-        let total = duration
-        let mediaID = media.id
-        Task {
-            _ = await client.saveProgress(
-                mediaID: mediaID, seconds: position, duration: total, completed: ended
-            )
         }
     }
 
     private func useRemote(_ record: LANRemoteProgress) {
-        client.adopt(record)
-        syncBlocked = false
+        playbackPosition?.record = record
         conflict = nil
+        notice = nil
+        lastSaved = Date()
+        ended = record.completed
         seconds = record.seconds
         player.seek(to: CMTime(seconds: record.seconds, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero)
-        if phase == .active { player.play() }
-    }
-
-    private func keepLocal(_ record: LANRemoteProgress) {
-        guard !conflictSaving else { return }
-        conflictSaving = true
-        let position = seconds
-        let total = duration
-        let completed = ended
-        let mediaID = media.id
-        let token = requestToken
-        Task {
-            let result = await client.forceSaveProgress(
-                mediaID: mediaID, seconds: position, duration: total,
-                completed: completed, revision: record.revision
-            )
-            guard token == requestToken else { return }
-            conflictSaving = false
-            if case .success = result {
-                syncBlocked = false
-                conflict = nil
-                if phase == .active && !completed { player.play() }
-            } else if case .failure(let error) = result {
-                clientMessage(error.localizedDescription)
-            }
-        }
-    }
-
-    private func clientMessage(_ text: String) {
-        notice = text
+        if phase == .active && !ended { player.play() }
     }
 
     private func clock(_ value: Double) -> String {

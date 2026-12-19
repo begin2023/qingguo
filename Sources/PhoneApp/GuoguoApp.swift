@@ -231,7 +231,7 @@ private struct PhoneRoot: View {
             Tab("本地", systemImage: "play.rectangle.fill") { PhoneLocal(sync: sync) }
             Tab("我的", systemImage: "person.fill") { PhoneLibrary() }
         }
-        .fullScreenCover(item: $library.selected) { drama in
+        .phonePlayerCover(item: $library.selected) { drama in
             PhonePlayer(drama: drama, library: library).id(drama.id)
                 .environment(library)
         }

@@ -1,6 +1,27 @@
 import AVKit
 import SwiftUI
 
+@MainActor
+struct LocalPlaybackCheckpoint {
+    private var lastPosition: Double?
+
+    mutating func record(_ playlist: LocalPlaylist, file: URL, seconds: Double, duration: Double,
+                         completed: Bool = false) {
+        guard seconds.isFinite else { return }
+        let position = max(0, seconds)
+        if let lastPosition, abs(lastPosition - position) < 0.01, !completed { return }
+        lastPosition = position
+        playlist.record(file, seconds: position, duration: duration.isFinite ? duration : 0, completed: completed)
+    }
+
+    func resumePosition(_ playlist: LocalPlaylist, file: URL, seconds: Double, duration: Double) -> Double? {
+        guard let lastPosition, abs(lastPosition - seconds) < 0.01,
+              let latest = playlist.resumePosition(for: file, duration: duration),
+              abs(latest - lastPosition) >= 0.01 else { return nil }
+        return latest
+    }
+}
+
 struct LocalWatchView: View {
     let playlist: LocalPlaylist
     let index: Int
@@ -20,6 +41,7 @@ struct LocalWatchView: View {
     @ViewState private var preparing = false
     @ViewState private var failed = false
     @ViewState private var loadedFile: URL?
+    @ViewState private var checkpoint = LocalPlaybackCheckpoint()
     @ViewState private var loading: Task<Void, Never>?
     @ViewState private var temporaryFile: URL?
     @ViewState private var outOfSpace = false
@@ -131,7 +153,18 @@ struct LocalWatchView: View {
         .onChange(of: muted) {
             player.isMuted = muted
         }
-        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in saveProgress() }
+        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
+            if player.timeControlStatus == .playing { saveProgress() }
+        }
+        .onReceive(player.publisher(for: \.timeControlStatus, options: [.new]).receive(on: RunLoop.main)) { status in
+            if status == .paused && player.timeControlStatus == .paused { saveProgress() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.timeJumpedNotification)
+            .receive(on: RunLoop.main)) { event in
+            guard let item = event.object as? AVPlayerItem, item === player.currentItem,
+                  player.timeControlStatus == .paused else { return }
+            saveProgress()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in stop() }
         .onDisappear { stop() }
     }
@@ -171,7 +204,7 @@ struct LocalWatchView: View {
             } else if ready {
                 VideoControls(player: player, attempt: attempt, automatic: automatic, online: nil, previous: previous,
                               next: next, ended: $ended, mode: $mode, playbackRate: $playbackRate,
-                              volume: $volume, muted: $muted).id(attempt)
+                              volume: $volume, muted: $muted, resumePosition: resumePosition).id(attempt)
             } else {
                 PlaybackLoading(automatic: automatic) {
                     ProgressView("正在打开视频")
@@ -225,7 +258,7 @@ struct LocalWatchView: View {
             guard let item = notification.object as? AVPlayerItem, item === player.currentItem else { return }
             if let loadedFile {
                 let duration = item.duration.seconds.isFinite ? item.duration.seconds : 0
-                playlist.record(loadedFile, seconds: duration, duration: duration, completed: true)
+                checkpoint.record(playlist, file: loadedFile, seconds: duration, duration: duration, completed: true)
             }
             ended = true
             advanceIfNeeded()
@@ -285,6 +318,7 @@ struct LocalWatchView: View {
         loading?.cancel()
         loading = nil
         saveProgress()
+        checkpoint = LocalPlaybackCheckpoint()
         ready = false
         preparing = false
         player.pause()
@@ -296,10 +330,13 @@ struct LocalWatchView: View {
     }
 
     private func saveProgress() {
-        guard ready, let loadedFile, let item = player.currentItem, item.status == .readyToPlay else { return }
-        let seconds = player.currentTime().seconds
-        guard seconds.isFinite else { return }
-        let duration = item.duration.seconds
-        playlist.record(loadedFile, seconds: max(0, seconds), duration: duration.isFinite ? duration : 0)
+        guard ready, !ended, let loadedFile, let item = player.currentItem, item.status == .readyToPlay else { return }
+        checkpoint.record(playlist, file: loadedFile, seconds: player.currentTime().seconds, duration: item.duration.seconds)
+    }
+
+    private func resumePosition() -> Double? {
+        guard ready, let loadedFile, let item = player.currentItem else { return nil }
+        return checkpoint.resumePosition(playlist, file: loadedFile, seconds: player.currentTime().seconds,
+                                         duration: item.duration.seconds)
     }
 }

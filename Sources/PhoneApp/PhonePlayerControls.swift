@@ -65,7 +65,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     @ViewBuilder var tools: () -> Tools
     @ViewBuilder var panelContent: () -> PanelContent
 
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.playerCloseRequested) private var playerCloseRequested
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -164,7 +164,8 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         .preferredColorScheme(.dark)
         .statusBarHidden(!controlsVisible || panel != nil)
         .persistentSystemOverlays(controlsVisible ? .automatic : .hidden)
-        .phoneEdgeSwipeBack(enabled: panel == nil && !seeking && seekState == nil) { dismiss() }
+        .preference(key: PlayerSwipeBlocked.self,
+                    value: panel != nil || seeking || seekState?.isActive == true || boosting || adjustment?.isActive == true)
         .task(id: hideToken) {
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard ready, playbackStatus == .playing, !seeking, !boosting,
@@ -458,7 +459,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 .ignoresSafeArea().allowsHitTesting(false)
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    Button { dismiss() } label: { icon("chevron.left") }
+                    Button { playerCloseRequested.wrappedValue = true } label: { icon("chevron.left") }
                         .accessibilityLabel(closeLabel)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.headline).lineLimit(1).truncationMode(.middle)

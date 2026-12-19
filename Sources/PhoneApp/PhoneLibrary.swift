@@ -16,11 +16,15 @@ struct PhoneLibrary: View {
                     NavigationLink {
                         List(library.follows, id: \.libraryID) { album in
                             if let season = album.seasons.first {
-                                NavigationLink(album.title) { PhoneSeasons(seriesID: season.seriesId) }
-                                    .accessibilityIdentifier("followedAlbum")
+                                NavigationLink(album.title) {
+                                    PhoneSeasons(seriesID: season.seriesId)
+                                        .navigationBarTitleDisplayMode(.inline)
+                                }
+                                .accessibilityIdentifier("followedAlbum")
                             }
                         }
                         .navigationTitle("我的系列")
+                        .navigationBarTitleDisplayMode(.inline)
                         .overlay {
                             if library.follows.isEmpty {
                                 ContentUnavailableView("还没有追更的系列", systemImage: "rectangle.stack")
@@ -86,6 +90,7 @@ struct PhoneLibrary: View {
         ScrollView { PhoneGrid(dramas: dramas).padding(.horizontal, 20).padding(.vertical, 12) }
             .overlay { if dramas.isEmpty { ContentUnavailableView("还没有收藏的剧集", systemImage: icon) } }
             .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -221,5 +226,6 @@ private struct PhoneSettings: View {
             }
         }
         .navigationTitle("播放设置")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

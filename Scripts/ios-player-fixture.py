@@ -26,7 +26,7 @@ class PlayerFixture(BaseHTTPRequestHandler):
             return
         media_id = match.group(1)
         deleted.add(media_id)
-        records[:] = [record for record in records if record.get("mediaID") != media_id]
+        records.pop(media_id, None)
         self.send_response(204)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -36,8 +36,17 @@ class PlayerFixture(BaseHTTPRequestHandler):
         if self.path == "/v1/connect":
             self.respond({"device": {"id": "sim", "name": "Simulator", "pairedAt": timestamp}, "token": "fixture"})
         elif self.path == "/v1/progress":
-            record = dict(data, revision=len(records) + 1, updatedAt=timestamp, updatedBy="sim")
-            records.append(record)
+            media_id = data["mediaID"]
+            revision = records.get(media_id, {}).get("revision", 0)
+            concurrent_updates = {0: 10, 1: 20, 3: 30}
+            if handoff and media_id == "demo-2" and revision in concurrent_updates:
+                records[media_id] = mac_record(media_id, revision + 1, concurrent_updates[revision])
+                revision += 1
+            if data.get("baseRevision", 0) != revision:
+                self.respond({"error": "进度已更新", "current": records.get(media_id)}, 409)
+                return
+            record = dict(data, revision=revision + 1, updatedAt=timestamp, updatedBy="sim")
+            records[media_id] = record
             self.respond(record)
         else:
             self.send_error(404)
@@ -55,9 +64,12 @@ class PlayerFixture(BaseHTTPRequestHandler):
             ]
             self.respond({"items": [item for item in items if item["id"] not in deleted]})
         elif path == "/v1/progress":
-            self.respond({"items": [
-                record for record in records if record.get("mediaID") not in deleted
-            ][-1:]})
+            previous = records.get("demo")
+            if handoff and previous and previous["updatedBy"] == "sim" and previous["seconds"] < 35:
+                records["demo"] = mac_record("demo", previous["revision"] + 1, 35)
+            self.respond({"items": list(records.values())})
+            if handoff and not records:
+                records["demo"] = mac_record("demo", 1, 15)
         elif re.fullmatch(r"/v1/media/(demo|demo-2)/stream", path):
             media_id = path.split("/")[3]
             if media_id in deleted:
@@ -84,9 +96,15 @@ class PlayerFixture(BaseHTTPRequestHandler):
             self.send_error(404)
 
 
+def mac_record(media_id, revision, seconds):
+    return dict(mediaID=media_id, revision=revision, seconds=seconds, duration=45,
+                completed=False, updatedAt=timestamp, updatedBy="mac")
+
+
 if __name__ == "__main__":
     timestamp = "2026-01-01T00:00:00Z"
-    records = []
+    handoff = "--handoff" in sys.argv[2:]
+    records = {}
     deleted = set()
     clip = Path(sys.argv[1]).read_bytes()
     with HTTPServer(("127.0.0.1", 0), PlayerFixture) as server:
