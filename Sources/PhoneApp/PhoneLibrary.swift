@@ -95,7 +95,7 @@ struct PhoneLibrary: View {
 struct PhoneSeasons: View {
     let seriesID: String
     @Environment(Library.self) private var library
-    @Environment(\.dismiss) private var dismiss
+    var closePanel: (() -> Void)? = nil
     @State private var album: Album?
     @State private var failed = false
     @State private var loading = true
@@ -113,7 +113,7 @@ struct PhoneSeasons: View {
                     } header: { Text(album.title).font(.headline) }
                     ForEach(album.seasons, id: \.self) { season in
                         Button {
-                            if library.selected != nil { dismiss() }
+                            closePanel?()
                             library.selected = Drama(id: season.seriesId, title: season.title, cover: season.coverUrl, count: season.episodeCount)
                         } label: {
                             HStack {

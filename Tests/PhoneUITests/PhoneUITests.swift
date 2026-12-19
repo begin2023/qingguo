@@ -5,6 +5,7 @@ final class PhoneUITests: XCTestCase {
     @MainActor private func launch(
         localFiles: Bool = false,
         lanSync: Bool = false,
+        fixturePort: UInt16? = nil,
         reset: Bool = true
     ) -> XCUIApplication {
         continueAfterFailure = false
@@ -16,6 +17,7 @@ final class PhoneUITests: XCTestCase {
         if reset { arguments.append("-GuoguoUITestReset") }
         if localFiles { arguments.append("-GuoguoUITestLocalFiles") }
         if lanSync { arguments.append("-GuoguoUITestLAN") }
+        if let fixturePort { app.launchEnvironment["GUOGUO_LAN_TEST_PORT"] = String(fixturePort) }
         app.launchArguments = arguments
         app.launch()
         return app
@@ -32,6 +34,17 @@ final class PhoneUITests: XCTestCase {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.015, dy: 0.5))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
         start.press(forDuration: 0.08, thenDragTo: end)
+    }
+
+    @MainActor private func rotate(_ app: XCUIApplication, to orientation: UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = orientation
+        let wantsLandscape = orientation == .landscapeLeft || orientation == .landscapeRight
+        let deadline = Date().addingTimeInterval(5)
+        while (app.frame.width > app.frame.height) != wantsLandscape, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        XCTAssertEqual(app.frame.width > app.frame.height, wantsLandscape, "设备没有完成旋转")
+        Thread.sleep(forTimeInterval: 0.4)
     }
 
     @MainActor private func waitUntil(_ predicate: NSPredicate, for element: XCUIElement,
@@ -248,36 +261,41 @@ final class PhoneUITests: XCTestCase {
         capture("paused")
 
         app.buttons["弹幕设置"].tap()
-        XCTAssertTrue(app.buttons["更多弹幕设置…"].waitForExistence(timeout: 5))
-        app.buttons["更多弹幕设置…"].tap()
-        XCTAssertTrue(app.navigationBars["弹幕设置"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["弹幕设置"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["显示区域"].exists)
         XCTAssertTrue(app.staticTexts["不透明度"].exists)
         capture("danmaku-settings")
         app.buttons["完成"].tap()
 
         app.buttons["选集"].tap()
-        XCTAssertTrue(app.navigationBars["选集 · 共 84 集"].waitForExistence(timeout: 5))
+        let episodes = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "选集 ·")).firstMatch
+        XCTAssertTrue(episodes.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["完成"].exists)
         capture("episodes")
         app.buttons["完成"].tap()
 
+        rotate(app, to: .landscapeLeft)
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(app.buttons["关闭播放"].waitForExistence(timeout: 5))
+        capture("landscape")
+        app.buttons["选集"].tap()
+        XCTAssertTrue(episodes.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(episodes.frame.minX, app.frame.width * 0.5)
+        capture("landscape-episodes")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.45)).tap()
+        XCTAssertTrue(episodes.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+        rotate(app, to: .portrait)
         app.buttons["更多播放选项"].tap()
         XCTAssertTrue(app.buttons["系列"].waitForExistence(timeout: 5))
         app.buttons["系列"].tap()
-        XCTAssertTrue(app.navigationBars["系列"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["系列"].waitForExistence(timeout: 10))
         let follow = app.buttons["追系列"]
         XCTAssertTrue(follow.waitForExistence(timeout: 20))
         follow.tap()
         XCTAssertTrue(app.buttons["取消追更"].waitForExistence(timeout: 5))
         capture("series-sheet")
         app.buttons["完成"].tap()
-
-        XCUIDevice.shared.orientation = .landscapeLeft
-        defer { XCUIDevice.shared.orientation = .portrait }
-        XCTAssertTrue(app.buttons["关闭播放"].waitForExistence(timeout: 5))
-        capture("landscape")
-        XCUIDevice.shared.orientation = .portrait
         let resume = app.buttons["播放"]
         if resume.waitForExistence(timeout: 2) { resume.tap() }
         XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 10))
@@ -330,7 +348,13 @@ final class PhoneUITests: XCTestCase {
 
         app.buttons["清空"].tap()
         XCTAssertTrue(app.buttons["清空历史"].waitForExistence(timeout: 5))
-        app.buttons["取消"].tap()
+        if app.buttons["取消"].exists {
+            app.buttons["取消"].tap()
+        } else {
+            XCTAssertTrue(app.otherElements["PopoverDismissRegion"].exists)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2)).tap()
+        }
+        XCTAssertTrue(app.buttons["清空历史"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["historyRow"].waitForExistence(timeout: 5))
         app.buttons["清空"].tap()
         app.buttons["清空历史"].tap()
@@ -339,6 +363,147 @@ final class PhoneUITests: XCTestCase {
         app.buttons["撤销清空"].tap()
         XCTAssertTrue(app.buttons["historyRow"].waitForExistence(timeout: 5))
         capture("history-restored")
+    }
+
+    @MainActor func testRotateAndSelectEpisode() {
+        let app = launch()
+        let hero = app.buttons["featuredDrama"]
+        XCTAssertTrue(hero.waitForExistence(timeout: 35))
+        hero.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 55))
+        pause.tap()
+        app.buttons["选集"].tap()
+        let second = app.buttons["第 2 集"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        rotate(app, to: .landscapeRight)
+        defer { XCUIDevice.shared.orientation = .portrait }
+        waitUntil(NSPredicate(format: "isHittable == YES"), for: app.buttons["完成"],
+                  timeout: 4, message: "旋转后无法点按选集面板的完成按钮")
+        XCTAssertGreaterThan(second.frame.minX, app.frame.width * 0.5)
+        capture("rotated-episodes")
+        second.tap()
+        XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["第 2 集"].waitForExistence(timeout: 10))
+        XCTAssertTrue(pause.waitForExistence(timeout: 55))
+        pause.tap()
+        capture("second-episode")
+        app.buttons["清晰度"].tap()
+        XCTAssertTrue(app.staticTexts["清晰度"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["最高"].isHittable)
+        capture("landscape-quality")
+        app.buttons["完成"].tap()
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testHoldToBoostAndLandscapeQueue() throws {
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        let speed = app.buttons["播放速度"]
+        speed.tap()
+        XCTAssertTrue(app.staticTexts["播放速度"].waitForExistence(timeout: 5))
+        capture("local-speed")
+        app.buttons["0.5×"].tap()
+        let play = app.buttons["播放"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        let surface = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.38))
+        surface.press(forDuration: 0.65)
+        XCTAssertTrue(play.exists)
+        let elapsed = app.staticTexts["playerElapsed"]
+        let start = try XCTUnwrap(Int(elapsed.label.suffix(2)))
+        play.tap()
+        surface.press(forDuration: 2.5)
+        XCTAssertTrue(pause.waitForExistence(timeout: 3))
+        pause.tap()
+        let end = try XCTUnwrap(Int(elapsed.label.suffix(2)))
+        XCTAssertGreaterThanOrEqual((end - start + 60) % 60, 3)
+        XCTAssertEqual(speed.value as? String, "0.5×")
+        play.tap()
+        Thread.sleep(forTimeInterval: 1.7)
+        pause.tap()
+        let restored = try XCTUnwrap(Int(elapsed.label.suffix(2)))
+        XCTAssertLessThanOrEqual((restored - end + 60) % 60, 2)
+        rotate(app, to: .landscapeLeft)
+        defer { XCUIDevice.shared.orientation = .portrait }
+        app.buttons["localPlaylist"].tap()
+        let done = app.buttons["playerPanelDone"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        let queue = app.staticTexts["playerPanelTitle"]
+        XCTAssertEqual(queue.label, "播放列表")
+        XCTAssertGreaterThan(queue.frame.minX, app.frame.width * 0.5)
+        capture("landscape-queue")
+        done.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testBrightnessAndVolumeVerticalSwipes() {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(localFiles: true)
+        rotate(app, to: .portrait)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+
+        let hud = app.descendants(matching: .any)["playerAdjustment"]
+        func percent() -> Int {
+            guard let value = hud.value as? String else { return -1 }
+            return Int(value.trimmingCharacters(in: CharacterSet(charactersIn: "%"))) ?? -1
+        }
+        func drag(x: CGFloat, from: CGFloat, to: CGFloat) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: from))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+
+        drag(x: 0.24, from: 0.32, to: 0.68)
+        XCTAssertTrue(hud.waitForExistence(timeout: 2))
+        XCTAssertEqual(hud.label, "亮度")
+        let brightnessDown = percent()
+        XCTAssertTrue((0...100).contains(brightnessDown))
+        drag(x: 0.24, from: 0.68, to: 0.32)
+        waitUntil(NSPredicate(format: "value != %@", "\(brightnessDown)%"), for: hud,
+                  timeout: 2, message: "左侧上滑没有改变亮度")
+        let brightnessUp = percent()
+        XCTAssertGreaterThan(brightnessUp, brightnessDown)
+        capture("brightness-hud")
+
+        drag(x: 0.76, from: 0.32, to: 0.68)
+        waitUntil(NSPredicate(format: "label == %@", "音量"), for: hud,
+                  timeout: 2, message: "右侧上下滑没有显示音量")
+        let volumeDown = percent()
+        XCTAssertTrue((0..<100).contains(volumeDown))
+        drag(x: 0.76, from: 0.68, to: 0.32)
+        waitUntil(NSPredicate(format: "value != %@", "\(volumeDown)%"), for: hud,
+                  timeout: 2, message: "右侧上滑没有提高音量")
+        let volumeUp = percent()
+        XCTAssertGreaterThan(volumeUp, volumeDown)
+        capture("volume-hud")
+
+        XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Sample-01.mp4"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
+
+        rotate(app, to: .landscapeLeft)
+        drag(x: 0.76, from: 0.32, to: 0.68)
+        waitUntil(NSPredicate(format: "label == %@", "音量"), for: hud,
+                  timeout: 2, message: "横屏右侧上下滑没有显示音量")
+        let landscapeVolume = percent()
+        XCTAssertTrue((0..<100).contains(landscapeVolume))
+        capture("landscape-volume-hud")
+        XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Sample-01.mp4"].waitForExistence(timeout: 2))
     }
 
     @MainActor func testLocalPlaylistAndPlayer() throws {
@@ -356,14 +521,14 @@ final class PhoneUITests: XCTestCase {
         capture("local-player")
 
         playlist.tap()
-        XCTAssertTrue(app.navigationBars["播放列表"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["播放列表"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons.matching(identifier: "localQueueRow").count, 2)
         capture("local-playlist")
         app.buttons["完成"].tap()
         XCTAssertTrue(app.buttons["完成"].waitForNonExistence(timeout: 5))
 
         playlist.tap()
-        XCTAssertTrue(app.navigationBars["播放列表"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["播放列表"].waitForExistence(timeout: 5))
         app.buttons.matching(identifier: "localQueueRow").element(boundBy: 1).tap()
         waitUntil(NSPredicate(format: "label CONTAINS %@", "2 / 2"), for: playlist,
                   timeout: 5, message: "切换播放列表项目后没有更新序号")
@@ -378,6 +543,39 @@ final class PhoneUITests: XCTestCase {
         edgeSwipeBack(app)
         XCTAssertTrue(app.staticTexts["localTitle"].waitForExistence(timeout: 5),
                       "本地播放器不支持左边缘右滑退出")
+    }
+
+    @MainActor func testLoopbackPlayerWhenConfigured() throws {
+        guard let value = ProcessInfo.processInfo.environment["GUOGUO_LAN_TEST_PORT"],
+              let port = UInt16(value), port > 0 else { throw XCTSkip("需要本机测试视频服务") }
+        let app = launch(fixturePort: port)
+        app.tabBars.buttons["本地"].tap()
+        app.buttons["localFromMac"].tap()
+        let media = app.buttons["lanMediaRow"].firstMatch
+        XCTAssertTrue(media.waitForExistence(timeout: 10))
+        media.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 15))
+        pause.tap()
+        let speed = app.buttons["播放速度"]
+        speed.tap()
+        let choice = app.buttons["1.5×"]
+        waitUntil(NSPredicate(format: "isHittable == YES"), for: choice,
+                  timeout: 4, message: "共享播放器倍速面板未就绪")
+        capture("remote-choices")
+        choice.tap()
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+        XCTAssertEqual(speed.value as? String, "1.5×")
+        capture("remote-speed")
+        app.buttons["播放"].tap()
+        let surface = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.38))
+        surface.press(forDuration: 1.3)
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        pause.tap()
+        XCTAssertEqual(speed.value as? String, "1.5×")
+        edgeSwipeBack(app)
+        XCTAssertTrue(media.waitForExistence(timeout: 5))
+        capture("remote-after-exit")
     }
 
     @MainActor func testLANRemotePlaybackWhenConfigured() throws {

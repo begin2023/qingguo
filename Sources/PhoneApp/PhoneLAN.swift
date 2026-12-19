@@ -47,7 +47,18 @@ struct PhoneLANView: View {
                 .accessibilityLabel("刷新局域网视频")
             }
         }
-        .task { client.start() }
+        .task {
+            #if DEBUG && targetEnvironment(simulator)
+            if PhoneTestEnvironment.enabled,
+               let value = ProcessInfo.processInfo.environment["GUOGUO_LAN_TEST_PORT"],
+               let port = UInt16(value), port > 0 {
+                client.select(LANRemoteServer(id: "player-fixture", name: "测试 Mac",
+                                              host: "127.0.0.1", port: Int(port)))
+                return
+            }
+            #endif
+            client.start()
+        }
         .fullScreenCover(item: $playing, onDismiss: { client.refresh() }) { media in
             LANRemotePlayer(client: client, media: media)
         }
@@ -280,19 +291,17 @@ private struct LANMediaRow: View {
 private struct LANRemotePlayer: View {
     let client: LANPhoneClient
     let media: LANRemoteMedia
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var player = AVPlayer()
     @State private var ready = false
     @State private var failed: String?
-    @State private var playing = false
     @State private var seconds = 0.0
     @State private var duration = 0.0
     @State private var ended = false
     @State private var scrubbing = false
     @State private var resumeAfterScrub = false
-    @State private var controlsVisible = true
-    @State private var hideToken = UUID()
+    @State private var panel: PhonePlayerPanel?
+    @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = 1.0
     @State private var saving = false
     @State private var lastSaved = Date()
     @State private var syncBlocked = false
@@ -301,17 +310,22 @@ private struct LANRemotePlayer: View {
     @State private var notice: String?
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            LANVideoSurface(player: player).ignoresSafeArea().allowsHitTesting(false)
-            Color.clear
-                .contentShape(Rectangle())
-                .ignoresSafeArea()
-                .onTapGesture { showControls() }
-            if controlsVisible || conflict != nil || !ready || failed != nil {
-                controls
-                    .transition(.opacity)
-            }
+        PhonePlayerStage(
+            player: player, title: media.name,
+            subtitle: ready ? (syncBlocked ? "进度冲突" : "来自 Mac · 局域网") : "正在连接视频",
+            closeLabel: "关闭", ready: ready && !syncBlocked && failed == nil, ended: ended,
+            seconds: $seconds, duration: duration, panel: $panel,
+            togglePlay: togglePlay, scrub: scrub, toolsWidth: 116
+        ) {
+            EmptyView()
+        } header: {
+            EmptyView()
+        } tools: {
+            EmptyView()
+        } panelContent: {
+            EmptyView()
+        }
+        .overlay {
             if let failed {
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle").font(.largeTitle)
@@ -322,6 +336,9 @@ private struct LANRemotePlayer: View {
                 .padding(24)
                 .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18))
                 .padding(.horizontal, 24)
+            }
+            if !ready && failed == nil && panel == nil {
+                ProgressView().tint(.white).allowsHitTesting(false)
             }
             if let conflict {
                 conflictCard(conflict)
@@ -339,14 +356,6 @@ private struct LANRemotePlayer: View {
             }
         }
         .foregroundStyle(.white)
-        .phoneEdgeSwipeBack { dismiss() }
-        .preferredColorScheme(.dark)
-        .statusBarHidden(!controlsVisible && conflict == nil && ready)
-        .task(id: hideToken) {
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            guard playing, !scrubbing, conflict == nil, failed == nil else { return }
-            withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
-        }
         .onAppear { load() }
         .onDisappear {
             saveOnExit()
@@ -362,15 +371,10 @@ private struct LANRemotePlayer: View {
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
             tick()
         }
-        .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { status in
-            playing = status == .playing
-            if playing { showControls() }
-        }
         .onReceive(player.publisher(for: \.currentItem?.status).receive(on: RunLoop.main)) { status in
             guard let status else { return }
             if status == .failed {
                 failed = player.currentItem?.error?.localizedDescription ?? "无法播放这个视频。"
-                showControls()
             }
             if status == .readyToPlay, !ready, failed == nil {
                 ready = true
@@ -381,78 +385,20 @@ private struct LANRemotePlayer: View {
                     player.seek(to: CMTime(seconds: record.seconds, preferredTimescale: 600),
                                 toleranceBefore: .zero, toleranceAfter: .zero)
                 }
-                player.applyPlaybackRate(.normal)
+                player.applyPlaybackRate(PlaybackRate.resolve(rate))
                 if phase == .active && !syncBlocked { player.play() }
-                showControls()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
             failed = item.error?.localizedDescription ?? "播放中断，请检查局域网连接。"
-            showControls()
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
             ended = true
-            playing = false
             seconds = duration
             save(completed: true)
-            showControls()
         }
-    }
-
-    private var controls: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Button { dismiss() } label: {
-                    Image(systemName: "chevron.left").font(.title3.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("关闭")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(media.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                    Text(ready ? (syncBlocked ? "进度冲突" : "来自 Mac · 局域网") : "正在连接视频")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
-            Spacer()
-            Button { togglePlay() } label: {
-                Image(systemName: ended ? "arrow.counterclockwise" : (playing ? "pause.fill" : "play.fill"))
-                    .font(.title.weight(.semibold))
-                    .frame(width: 66, height: 66)
-                    .background(.black.opacity(0.42), in: Circle())
-            }
-            .disabled(!ready || syncBlocked)
-            .accessibilityLabel(ended ? "重播" : (playing ? "暂停" : "播放"))
-            Spacer()
-            VStack(spacing: 8) {
-                HStack(spacing: 10) {
-                    Text(clock(seconds)).font(.caption.monospacedDigit()).frame(width: 42, alignment: .leading)
-                    Slider(value: $seconds, in: 0...max(duration, 1), onEditingChanged: scrub)
-                        .tint(.coral)
-                        .disabled(!ready || duration <= 0 || syncBlocked)
-                        .accessibilityLabel("播放进度")
-                    Text(clock(duration)).font(.caption.monospacedDigit()).frame(width: 42, alignment: .trailing)
-                }
-                HStack {
-                    Label("来自 Mac", systemImage: "wifi")
-                    Spacer()
-                    Text(media.relativePath).lineLimit(1).truncationMode(.middle)
-                }
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 10)
-        }
-        .background(
-            LinearGradient(colors: [.black.opacity(0.75), .clear, .clear, .black.opacity(0.82)],
-                           startPoint: .top, endPoint: .bottom)
-            .ignoresSafeArea()
-        )
-        .contentShape(Rectangle())
-        .onTapGesture { showControls() }
     }
 
     private func conflictCard(_ record: LANRemoteProgress) -> some View {
@@ -490,13 +436,15 @@ private struct LANRemotePlayer: View {
             failed = "这台 Mac 的连接信息已失效，请返回重新连接。"
             return
         }
+        #if DEBUG
+        player.isMuted = ProcessInfo.processInfo.arguments.contains("-GuoguoMuted")
+        #endif
         let asset = AVURLAsset(url: url, options: [
             "AVURLAssetHTTPHeaderFieldsKey": ["Authorization": authorization]
         ])
         player.pause()
         player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
         lastSaved = Date()
-        showControls()
     }
 
     private func togglePlay() {
@@ -504,29 +452,33 @@ private struct LANRemotePlayer: View {
             ended = false
             player.seek(to: .zero)
             player.play()
-        } else if playing {
+        } else if player.timeControlStatus != .paused {
             player.pause()
             save()
         } else if !syncBlocked {
             player.play()
         }
-        showControls()
     }
 
     private func scrub(_ editing: Bool) {
         if editing {
-            resumeAfterScrub = playing
+            resumeAfterScrub = player.timeControlStatus != .paused
             scrubbing = true
             player.pause()
         } else {
             scrubbing = false
+            ended = false
+            let item = player.currentItem
             let target = CMTime(seconds: seconds, preferredTimescale: 600)
-            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
-                if resumeAfterScrub && !syncBlocked { player.play() }
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                Task { @MainActor in
+                    guard finished, item === player.currentItem, phase == .active,
+                          resumeAfterScrub, !scrubbing, !syncBlocked else { return }
+                    player.play()
+                }
             }
             save()
         }
-        showControls()
     }
 
     private func tick() {
@@ -539,7 +491,7 @@ private struct LANRemotePlayer: View {
         let total = item.duration.seconds
         if !scrubbing, position.isFinite { seconds = max(0, position) }
         if total.isFinite, total > 0 { duration = total }
-        if playing, Date().timeIntervalSince(lastSaved) >= 5 {
+        if player.timeControlStatus == .playing, Date().timeIntervalSince(lastSaved) >= 5 {
             save()
         }
     }
@@ -561,10 +513,10 @@ private struct LANRemotePlayer: View {
                 notice = nil
                 if completed { ended = true }
             case .failure(.conflict(let current)):
+                panel = nil
                 syncBlocked = true
                 conflict = current
                 player.pause()
-                showControls()
             case .failure(.unauthorized):
                 failed = LANClientError.unauthorized.localizedDescription
             case .failure(let error):
@@ -593,7 +545,6 @@ private struct LANRemotePlayer: View {
         player.seek(to: CMTime(seconds: record.seconds, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero)
         if phase == .active { player.play() }
-        showControls()
     }
 
     private func keepLocal(_ record: LANRemoteProgress) {
@@ -613,7 +564,6 @@ private struct LANRemotePlayer: View {
                 syncBlocked = false
                 conflict = nil
                 if phase == .active && !completed { player.play() }
-                showControls()
             } else if case .failure(let error) = result {
                 clientMessage(error.localizedDescription)
             }
@@ -624,35 +574,8 @@ private struct LANRemotePlayer: View {
         notice = text
     }
 
-    private func showControls() {
-        controlsVisible = true
-        hideToken = UUID()
-    }
-
     private func clock(_ value: Double) -> String {
         let total = max(0, Int(value.isFinite ? value : 0))
         return String(format: "%02d:%02d", total / 60, total % 60)
-    }
-}
-
-private struct LANVideoSurface: UIViewRepresentable {
-    final class Surface: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-    }
-
-    let player: AVPlayer
-
-    func makeUIView(context: Context) -> Surface {
-        Surface()
-    }
-
-    func updateUIView(_ view: Surface, context: Context) {
-        guard let layer = view.layer as? AVPlayerLayer, layer.player !== player else { return }
-        layer.videoGravity = .resizeAspect
-        layer.player = player
-    }
-
-    static func dismantleUIView(_ view: Surface, coordinator: ()) {
-        (view.layer as? AVPlayerLayer)?.player = nil
     }
 }
