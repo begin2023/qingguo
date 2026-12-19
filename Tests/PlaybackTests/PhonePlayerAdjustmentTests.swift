@@ -119,5 +119,16 @@ struct PhonePlayerAdjustmentTests {
         #expect(PhonePlayerGesturePolicy.adjustedValue(initial: 0.5, translationY: -240, height: 200) == 1)
         #expect(PhonePlayerGesturePolicy.adjustedValue(initial: 0.5, translationY: -240, height: 0) == 1)
     }
+
+    @Test func pinchZoomScalesWithinBoundsAndSettlesNearFit() {
+        #expect(PhonePlayerZoomPolicy.scale(startingAt: 1, magnification: 2) == 2)
+        #expect(abs(PhonePlayerZoomPolicy.scale(startingAt: 1.5, magnification: 1.4) - 2.1) < 0.0001)
+        #expect(PhonePlayerZoomPolicy.scale(startingAt: 2, magnification: 4) == 3)
+        #expect(PhonePlayerZoomPolicy.scale(startingAt: 1.4, magnification: 0.2) == 1)
+        #expect(PhonePlayerZoomPolicy.scale(startingAt: .nan, magnification: 2) == 1)
+        #expect(PhonePlayerZoomPolicy.settledScale(1.08) == 1)
+        #expect(PhonePlayerZoomPolicy.settledScale(1.2) == 1.2)
+        #expect(PhonePlayerZoomPolicy.settledScale(8) == 3)
+    }
 }
 #endif

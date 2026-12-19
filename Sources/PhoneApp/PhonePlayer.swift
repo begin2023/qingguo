@@ -19,6 +19,8 @@ struct PhonePlayer: View {
     @State private var startPaused = false
     @State private var failure: String?
     @State private var panel: PhonePlayerPanel?
+    @State private var transitionID = UUID()
+    @State private var revealAfterTransition = false
     @State private var paused = false
     @State private var ended = false
     @State private var seeking = false
@@ -49,6 +51,8 @@ struct PhonePlayer: View {
             player: player, title: drama.title,
             subtitle: session.current.map { "第 \($0.number) 集" } ?? "",
             closeLabel: "关闭播放", ready: session.ready, ended: ended,
+            showsCloseFallback: failure != nil, transitionID: transitionID,
+            revealAfterTransition: revealAfterTransition,
             seconds: $seconds, duration: duration, panel: $panel,
             togglePlay: togglePlay, scrub: scrub,
             previous: PhonePlayerStep(label: "上一集", enabled: session.previous != nil) {
@@ -126,7 +130,11 @@ struct PhonePlayer: View {
             if phase != .active { paused = true }
         }
         .onChange(of: quality) {
-            select(session.current, pause: session.ready && player.timeControlStatus == .paused)
+            select(
+                session.current,
+                pause: session.ready && player.timeControlStatus == .paused,
+                revealControls: true
+            )
         }
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in monitor() }
         .task {
@@ -204,7 +212,14 @@ struct PhonePlayer: View {
         }
     }
 
-    private func select(_ episode: Episode?, pause: Bool = false) {
+    private func select(
+        _ episode: Episode?,
+        pause: Bool = false,
+        revealControls: Bool = false
+    ) {
+        transitionID = UUID()
+        revealAfterTransition = revealControls
+        ended = false
         target = episode
         startPaused = pause
         request = UUID()

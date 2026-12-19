@@ -416,6 +416,9 @@ final class PhoneUITests: XCTestCase {
         capture("rotated-episodes")
         second.tap()
         XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["暂停"].waitForNonExistence(timeout: 2),
+                      "切换集数后播放器控件仍然弹出")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45)).tap()
         XCTAssertTrue(app.staticTexts["第 2 集"].waitForExistence(timeout: 10))
         XCTAssertTrue(pause.waitForExistence(timeout: 55))
         pause.tap()
@@ -520,6 +523,116 @@ final class PhoneUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.staticTexts["Sample-01.mp4"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
+    }
+
+    @MainActor func testPinchZoomAndSeamlessNextEpisode() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 8))
+
+        let videoArea = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        videoArea.tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 4))
+
+        let zoomHUD = app.descendants(matching: .any)["playerZoom"]
+        func zoomValue() throws -> Double {
+            let raw = try XCTUnwrap(zoomHUD.value as? String)
+            return try XCTUnwrap(Double(raw.replacingOccurrences(of: "×", with: "")))
+        }
+
+        app.pinch(withScale: 2.0, velocity: 1.0)
+        XCTAssertTrue(zoomHUD.waitForExistence(timeout: 2), "双指张开没有显示缩放提示")
+        XCTAssertEqual(zoomHUD.label, "画面缩放")
+        XCTAssertGreaterThan(try zoomValue(), 1.5)
+        capture("portrait-pinch-zoom")
+        XCTAssertTrue(zoomHUD.waitForNonExistence(timeout: 3))
+
+        app.pinch(withScale: 0.25, velocity: -1.0)
+        XCTAssertTrue(zoomHUD.waitForExistence(timeout: 2), "双指捏合没有显示缩放提示")
+        XCTAssertEqual(try zoomValue(), 1.0, accuracy: 0.05)
+        capture("portrait-pinch-reset")
+        XCTAssertTrue(zoomHUD.waitForNonExistence(timeout: 3))
+
+        videoArea.tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForExistence(timeout: 4))
+        app.buttons["下一个"].tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 2),
+                      "切换下一集时播放器控件仍然弹出")
+        Thread.sleep(forTimeInterval: 2.5)
+        XCTAssertFalse(app.buttons["关闭本地播放"].exists, "下一集加载完成后不应自动弹出控件")
+        capture("seamless-next-episode")
+
+        videoArea.tap()
+        XCTAssertTrue(app.buttons["localPlaylist"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["localPlaylist"].label.contains("2 / 2"))
+        capture("seamless-next-episode-ready")
+
+        app.buttons["localPlaylist"].tap()
+        let queueRows = app.buttons.matching(identifier: "localQueueRow")
+        XCTAssertTrue(queueRows.firstMatch.waitForExistence(timeout: 4))
+        queueRows.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["playerPanelDone"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 2),
+                      "从选集面板切集时播放器控件仍然弹出")
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertFalse(app.buttons["关闭本地播放"].exists)
+        videoArea.tap()
+        XCTAssertTrue(app.buttons["localPlaylist"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
+
+        videoArea.tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 3))
+        rotate(app, to: .landscapeLeft)
+        app.pinch(withScale: 1.6, velocity: 1.0)
+        XCTAssertTrue(zoomHUD.waitForExistence(timeout: 2), "横屏双指缩放没有显示")
+        XCTAssertGreaterThan(try zoomValue(), 1.2)
+        XCTAssertFalse(app.descendants(matching: .any)["playerAdjustment"].exists,
+                       "双指缩放误触了亮度或音量调节")
+        capture("landscape-pinch-zoom")
+        XCTAssertTrue(zoomHUD.waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor func testAutoNextEpisodeKeepsControlsHidden() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 8))
+
+        let videoArea = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        videoArea.tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 4))
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.45))
+            .press(
+                forDuration: 0.05,
+                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+            )
+        let seekHUD = app.descendants(matching: .any)["playerSeek"]
+        XCTAssertTrue(seekHUD.waitForExistence(timeout: 2), "没有定位到片尾附近")
+        func clock(_ raw: String) -> Int {
+            let values = raw.split(separator: ":").compactMap { Int($0) }
+            return values.count == 2 ? values[0] * 60 + values[1] : 0
+        }
+        let parts = try XCTUnwrap((seekHUD.value as? String)?.components(separatedBy: " / "))
+        let target = clock(parts[0])
+        let duration = clock(parts[1])
+        XCTAssertGreaterThan(target, 20)
+        XCTAssertTrue(seekHUD.waitForNonExistence(timeout: 3))
+
+        Thread.sleep(forTimeInterval: Double(max(0, duration - target)) + 3)
+        XCTAssertFalse(app.buttons["关闭本地播放"].exists,
+                       "自然播完并切到下一集后，播放器控件仍然弹出")
+        videoArea.tap()
+        XCTAssertTrue(app.buttons["localPlaylist"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["localPlaylist"].label.contains("2 / 2"))
+        capture("auto-next-episode-ready")
     }
 
     @MainActor func testHorizontalSeekGesture() throws {
@@ -635,9 +748,14 @@ final class PhoneUITests: XCTestCase {
         playlist.tap()
         XCTAssertTrue(app.staticTexts["播放列表"].waitForExistence(timeout: 5))
         app.buttons.matching(identifier: "localQueueRow").element(boundBy: 1).tap()
+        XCTAssertTrue(app.buttons["playerPanelDone"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 2))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         waitUntil(NSPredicate(format: "label CONTAINS %@", "2 / 2"), for: playlist,
                   timeout: 5, message: "切换播放列表项目后没有更新序号")
         app.buttons["上一个"].tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 2))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         waitUntil(NSPredicate(format: "label CONTAINS %@", "1 / 2"), for: playlist,
                   timeout: 5, message: "上一个按钮没有切回第一项")
         capture("local-player-second")
@@ -722,10 +840,15 @@ final class PhoneUITests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "remoteQueueButton").count, 2)
         capture("remote-queue")
         app.buttons.matching(identifier: "remoteQueueButton").element(boundBy: 1).tap()
+        XCTAssertTrue(app.buttons["playerPanelDone"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["播放速度"].waitForNonExistence(timeout: 2))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.staticTexts["Demo-2.mp4"].waitForExistence(timeout: 8))
         waitUntil(NSPredicate(format: "label CONTAINS %@", "2 / 2"), for: playlist,
                   timeout: 5, message: "共享选集没有切到第二个视频")
         app.buttons["上一个"].tap()
+        XCTAssertTrue(app.buttons["播放速度"].waitForNonExistence(timeout: 2))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         waitUntil(NSPredicate(format: "label CONTAINS %@", "1 / 2"), for: playlist,
                   timeout: 5, message: "共享播放器没有切回第一个视频")
         XCTAssertTrue(pause.waitForExistence(timeout: 8))

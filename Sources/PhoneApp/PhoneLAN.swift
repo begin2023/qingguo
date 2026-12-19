@@ -436,6 +436,7 @@ private struct LANRemotePlayer: View {
     @State private var scrubbing = false
     @State private var resumeAfterScrub = false
     @State private var panel: PhonePlayerPanel?
+    @State private var transitionID = UUID()
     @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = 1.0
     @State private var playbackPosition: LANPlaybackPosition?
     @State private var lastHeartbeat: Date?
@@ -468,6 +469,8 @@ private struct LANRemotePlayer: View {
                     : multipleVideos ? "来自 Mac · \(index + 1) / \(videos.count)" : "来自 Mac · 局域网")
                 : "正在连接视频",
             closeLabel: "关闭", ready: ready && !syncBlocked && failed == nil, ended: ended,
+            showsCloseFallback: failed != nil || syncBlocked, transitionID: transitionID,
+            revealAfterTransition: false,
             seconds: $seconds, duration: duration, panel: $panel,
             togglePlay: togglePlay, scrub: scrub,
             previous: multipleVideos ? PhonePlayerStep(label: "上一个", enabled: index > 0) {
@@ -669,6 +672,7 @@ private struct LANRemotePlayer: View {
     private func jump(to target: Int) {
         guard videos.indices.contains(target) else { return }
         save(completed: ended)
+        transitionID = UUID()
         index = target
         load()
     }

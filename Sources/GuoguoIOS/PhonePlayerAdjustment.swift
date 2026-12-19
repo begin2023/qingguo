@@ -49,6 +49,30 @@ enum PhonePlayerSeekPolicy {
     }
 }
 
+enum PhonePlayerZoomPolicy {
+    static let minimumScale: CGFloat = 1
+    static let maximumScale: CGFloat = 3
+    static let resetThreshold: CGFloat = 1.08
+    static let fullHUDDuration: Duration = .milliseconds(1_600)
+
+    static func scale(startingAt start: CGFloat, magnification: CGFloat) -> CGFloat {
+        guard start.isFinite else { return minimumScale }
+        let base = clamped(start)
+        guard magnification.isFinite else { return base }
+        return clamped(base * magnification)
+    }
+
+    static func settledScale(_ scale: CGFloat) -> CGFloat {
+        let value = clamped(scale)
+        return value <= resetThreshold ? minimumScale : value
+    }
+
+    private static func clamped(_ value: CGFloat) -> CGFloat {
+        guard value.isFinite else { return minimumScale }
+        return min(maximumScale, max(minimumScale, value))
+    }
+}
+
 enum PhonePlayerGesturePolicy {
     static let minimumLeadingInset: CGFloat = 28
     static let minimumVerticalTravel: CGFloat = 1

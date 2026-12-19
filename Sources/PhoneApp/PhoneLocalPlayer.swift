@@ -10,6 +10,7 @@ struct PhoneLocalPlayer: View {
     @State private var failed = false
     @State private var ready = false
     @State private var panel: PhonePlayerPanel?
+    @State private var transitionID = UUID()
     @State private var seconds = 0.0
     @State private var duration = 0.0
     @State private var seeking = false
@@ -36,6 +37,8 @@ struct PhoneLocalPlayer: View {
             player: player, title: video.url.lastPathComponent,
             subtitle: videos.count > 1 ? "本地视频 · \(index + 1) / \(videos.count)" : "本地视频",
             closeLabel: "关闭本地播放", ready: ready && !failed, ended: ended,
+            showsCloseFallback: failed, transitionID: transitionID,
+            revealAfterTransition: false,
             seconds: $seconds, duration: duration, panel: $panel,
             togglePlay: togglePlay, scrub: scrub,
             previous: videos.count > 1 ? PhonePlayerStep(label: "上一个", enabled: index > 0) {
@@ -141,6 +144,7 @@ struct PhoneLocalPlayer: View {
             ended = true
             save(completed: true)
             if autoplay, scenePhase == .active, index + 1 < videos.count {
+                transitionID = UUID()
                 index += 1
                 load()
             }
@@ -186,6 +190,7 @@ struct PhoneLocalPlayer: View {
     private func jump(to target: Int) {
         guard videos.indices.contains(target) else { return }
         save()
+        transitionID = UUID()
         index = target
         load()
     }

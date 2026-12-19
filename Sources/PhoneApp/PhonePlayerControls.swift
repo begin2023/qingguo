@@ -52,6 +52,9 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     let closeLabel: String
     let ready: Bool
     let ended: Bool
+    let showsCloseFallback: Bool
+    let transitionID: UUID
+    let revealAfterTransition: Bool
     @Binding var seconds: Double
     let duration: Double
     @Binding var panel: PhonePlayerPanel?
@@ -72,6 +75,8 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = 1.0
     @State private var systemVolume = PhoneSystemVolumeController()
     @State private var visible = true
+    @State private var loadedOnce = false
+    @State private var suppressAutomaticReveal = false
     @State private var playbackStatus = AVPlayer.TimeControlStatus.paused
     @State private var seeking = false
     @State private var boosting = false
@@ -81,13 +86,19 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     @State private var adjustmentToken = UUID()
     @State private var seekState: PhonePlayerSeek?
     @State private var seekToken = UUID()
+    @State private var zoomScale: CGFloat = PhonePlayerZoomPolicy.minimumScale
+    @State private var zoomStartScale: CGFloat = PhonePlayerZoomPolicy.minimumScale
+    @State private var zooming = false
+    @State private var zoomHUDScale: CGFloat?
+    @State private var zoomToken = UUID()
     @State private var orientationOwner = UUID()
     @State private var orientationLocked = false
 
     private var speed: PlaybackRate { PlaybackRate.resolve(rate) }
+    private var contentTransitioning: Bool { loadedOnce && !ready }
     private var controlsVisible: Bool {
-        (visible || !ready || ended) && !boosting && adjustment == nil
-            && seekState == nil && panel == nil
+        (visible || ended) && !contentTransitioning && !boosting && adjustment == nil
+            && seekState == nil && zoomHUDScale == nil && panel == nil
     }
 
     var body: some View {
@@ -104,6 +115,8 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 Color.black.ignoresSafeArea()
                 ZStack {
                     PhoneVideoSurface(player: player)
+                        .scaleEffect(zoomScale)
+                        .clipped()
                     videoOverlay()
                         .padding(.top, controlsVisible || boosting ? geometry.safeAreaInsets.top + 48 : 0)
                         .padding(.bottom, controlsVisible ? geometry.safeAreaInsets.bottom + 90 : 0)
@@ -117,6 +130,9 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 if controlsVisible {
                     controls(landscape: landscape)
                         .transition(.opacity)
+                }
+                if showsCloseFallback, !controlsVisible, panel == nil {
+                    failureControls
                 }
                 if boosting {
                     Label("2× 加速中", systemImage: "forward.fill")
@@ -134,6 +150,13 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                         .allowsHitTesting(false)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
                                    value: adjustment.isActive)
+                }
+                if let zoomHUDScale {
+                    PhonePlayerZoomHUD(scale: zoomHUDScale)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        .allowsHitTesting(false)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
+                                   value: zoomHUDScale)
                 }
                 if let seekState {
                     PhonePlayerSeekHUD(seek: seekState)
@@ -161,61 +184,81 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             .onChange(of: landscape) {
                 if !landscape { cancelAdjustment() }
                 cancelSeek()
+                resetZoom()
             }
         }
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
-        .statusBarHidden(!controlsVisible || panel != nil)
-        .persistentSystemOverlays(controlsVisible ? .automatic : .hidden)
+        .statusBarHidden(!(controlsVisible || showsCloseFallback) || panel != nil)
+        .persistentSystemOverlays(controlsVisible || showsCloseFallback ? .automatic : .hidden)
         .preference(key: PlayerSwipeBlocked.self,
-                    value: panel != nil || seeking || seekState?.isActive == true || boosting || adjustment?.isActive == true)
+                    value: panel != nil || seeking || seekState?.isActive == true || boosting
+                        || adjustment?.isActive == true || zooming || zoomHUDScale != nil)
         .task(id: hideToken) {
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard ready, playbackStatus == .playing, !seeking, !boosting,
-                  adjustment == nil, seekState == nil, panel == nil, !voiceOver else { return }
+                  adjustment == nil, seekState == nil, zoomHUDScale == nil,
+                  panel == nil, !voiceOver else { return }
             withAnimation(.easeOut(duration: 0.2)) { visible = false }
         }
         .onReceive(player.publisher(for: \.timeControlStatus).removeDuplicates()) { status in
             guard playbackStatus != status else { return }
             playbackStatus = status
             if status == .paused { endBoost() }
-            if seekState == nil { reveal() }
+            if seekState == nil, ready, !suppressAutomaticReveal { reveal() }
         }
         .onChange(of: ready) {
             if !ready {
-                endBoost()
-                seeking = false
-                cancelAdjustment()
-                cancelSeek()
+                if loadedOnce {
+                    beginContentTransition()
+                } else {
+                    endBoost()
+                    seeking = false
+                    cancelAdjustment()
+                    cancelSeek()
+                    resetZoom()
+                }
+            } else {
+                loadedOnce = true
+                if revealAfterTransition {
+                    reveal()
+                } else if visible {
+                    hideToken = UUID()
+                }
             }
-            reveal()
         }
+        .onChange(of: transitionID) { beginContentTransition() }
         .onChange(of: panel) {
             endBoost()
             cancelAdjustment()
             cancelSeek()
-            reveal()
+            finishZoomInteraction()
+            if panel != nil { reveal() } else { hideToken = UUID() }
         }
         .onChange(of: phase) {
             if phase != .active {
                 endBoost()
                 cancelAdjustment()
                 cancelSeek()
+                finishZoomInteraction()
             }
         }
         .onChange(of: ObjectIdentifier(player)) {
             cancelSeek(restore: false)
+            resetZoom()
             player.volume = 1
         }
         .onChange(of: rate) { if !boosting { player.applyPlaybackRate(speed) } }
         .onAppear {
             orientationLocked = PhoneOrientationController.shared.isLocked(by: orientationOwner)
+            if ready { loadedOnce = true }
             player.volume = 1
         }
         .onDisappear {
             endBoost()
             cancelAdjustment()
             cancelSeek(restore: false)
+            resetZoom()
             PhoneOrientationController.shared.release(owner: orientationOwner)
             orientationLocked = false
         }
@@ -226,19 +269,23 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             landscape: landscape,
             canSeek: ready && duration.isFinite && duration > 0 && phase == .active
                 && panel == nil && adjustment?.isActive != true,
+            canZoom: ready && phase == .active && panel == nil,
             tap: {
+                finishZoomInteraction()
                 if visible && ready { visible = false } else { reveal() }
             },
             doubleTap: {
+                finishZoomInteraction()
                 if ready { togglePlay(); reveal() }
             },
             hold: { pressed in
                 if !pressed { endBoost(); return }
                 guard adjustment?.isActive != true,
                       seekState?.isActive != true,
-                      ready, !seeking, !ended, phase == .active,
+                      !zooming, ready, !seeking, !ended, phase == .active,
                       player.timeControlStatus == .playing,
                       player.rate > 0, player.rate < 2 else { return }
+                finishZoomInteraction()
                 boosting = true
                 player.rate = 2
             },
@@ -247,6 +294,9 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             },
             seek: { gesturePhase, translationX, width in
                 seek(gesturePhase, translationX: translationX, width: width)
+            },
+            zoom: { gesturePhase, magnification in
+                zoom(gesturePhase, magnification: magnification)
             }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -259,7 +309,19 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         if visible { hideToken = UUID() }
     }
 
+    private func beginContentTransition() {
+        suppressAutomaticReveal = true
+        visible = false
+        hideToken = UUID()
+        endBoost()
+        seeking = false
+        cancelAdjustment()
+        cancelSeek()
+        resetZoom()
+    }
+
     private func reveal() {
+        suppressAutomaticReveal = false
         visible = true
         hideToken = UUID()
     }
@@ -274,6 +336,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         case .began:
             guard ready, phase == .active, panel == nil else { return }
             endBoost()
+            finishZoomInteraction()
             adjustmentStartValue = kind == .brightness
                 ? currentScreenBrightness()
                 : systemVolume.currentValue()
@@ -300,10 +363,10 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             adjustment = PhonePlayerAdjustment(kind: kind, value: applied, isActive: false)
             scheduleAdjustmentDismissal()
         case .cancelled:
-            guard var current = adjustment, current.kind == kind, current.isActive else { return }
-            current.isActive = false
-            adjustment = current
-            scheduleAdjustmentDismissal()
+            guard let current = adjustment, current.kind == kind, current.isActive else { return }
+            _ = applyAdjustment(kind, value: adjustmentStartValue)
+            adjustmentToken = UUID()
+            adjustment = nil
         }
     }
 
@@ -318,6 +381,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             guard ready, total > 0, phase == .active, panel == nil else { return }
             if seekState?.isActive == true { cancelSeek() }
             endBoost()
+            finishZoomInteraction()
             cancelAdjustment()
             let start = min(total, max(0, seconds.isFinite ? seconds : 0))
             seekToken = UUID()
@@ -411,7 +475,88 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
 
     private func cancelAdjustment() {
         adjustmentToken = UUID()
+        guard let current = adjustment, current.isActive else {
+            adjustment = nil
+            return
+        }
+        _ = applyAdjustment(current.kind, value: adjustmentStartValue)
         adjustment = nil
+    }
+
+    private func zoom(_ gesturePhase: PhonePlayerGesturePhase, magnification: CGFloat) {
+        switch gesturePhase {
+        case .began:
+            guard ready, phase == .active, panel == nil, !contentTransitioning else { return }
+            endBoost()
+            cancelAdjustment()
+            cancelSeek()
+            zoomStartScale = zoomScale
+            zoomToken = UUID()
+            zooming = true
+            zoomHUDScale = zoomScale
+        case .changed:
+            guard zooming else { return }
+            let scale = PhonePlayerZoomPolicy.scale(
+                startingAt: zoomStartScale,
+                magnification: magnification
+            )
+            zoomScale = scale
+            zoomHUDScale = scale
+        case .ended:
+            guard zooming else { return }
+            let scale = PhonePlayerZoomPolicy.scale(
+                startingAt: zoomStartScale,
+                magnification: magnification
+            )
+            zooming = false
+            settleZoom(scale)
+            scheduleZoomDismissal()
+        case .cancelled:
+            guard zooming else { return }
+            zooming = false
+            settleZoom(zoomStartScale)
+            scheduleZoomDismissal()
+        }
+    }
+
+    private func settleZoom(_ scale: CGFloat) {
+        let settled = PhonePlayerZoomPolicy.settledScale(scale)
+        if settled == scale {
+            zoomScale = scale
+        } else if reduceMotion {
+            zoomScale = settled
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) { zoomScale = settled }
+        }
+        zoomHUDScale = settled
+    }
+
+    private func scheduleZoomDismissal() {
+        let token = UUID()
+        zoomToken = token
+        if visible { hideToken = UUID() }
+        Task { @MainActor in
+            do { try await Task.sleep(for: PhonePlayerZoomPolicy.fullHUDDuration) }
+            catch { return }
+            guard zoomToken == token, !zooming else { return }
+            zoomHUDScale = nil
+            if visible { hideToken = UUID() }
+        }
+    }
+
+    private func finishZoomInteraction() {
+        zoomToken = UUID()
+        zooming = false
+        zoomHUDScale = nil
+        zoomScale = PhonePlayerZoomPolicy.settledScale(zoomScale)
+    }
+
+    private func resetZoom() {
+        zoomToken = UUID()
+        zooming = false
+        zoomHUDScale = nil
+        zoomScale = PhonePlayerZoomPolicy.minimumScale
+        zoomStartScale = PhonePlayerZoomPolicy.minimumScale
     }
 
     private var activeScreen: UIScreen? {
@@ -497,6 +642,33 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         .tint(.white)
     }
 
+    private var failureControls: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button { playerCloseRequested.wrappedValue = true } label: { icon("chevron.left") }
+                    .accessibilityLabel(closeLabel)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+                    if !subtitle.isEmpty {
+                        Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            Spacer(minLength: 0)
+        }
+        .background(
+            LinearGradient(colors: [.black.opacity(0.78), .clear],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        )
+        .buttonStyle(.plain)
+        .tint(.white)
+    }
+
     private var orientationLockButton: some View {
         Button {
             if orientationLocked {
@@ -531,7 +703,10 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     }
 
     private func stepButton(_ step: PhonePlayerStep, symbol: String) -> some View {
-        Button { step.action(); reveal() } label: { icon(symbol) }
+        Button {
+            beginContentTransition()
+            step.action()
+        } label: { icon(symbol) }
             .disabled(!step.enabled).opacity(step.enabled ? 1 : 0.35)
             .accessibilityLabel(step.label)
     }
@@ -657,6 +832,37 @@ private struct PhonePlayerAdjustmentHUD: View {
     }
 }
 
+private struct PhonePlayerZoomHUD: View {
+    let scale: CGFloat
+
+    private var valueLabel: String {
+        String(format: "%.1f×", Double(scale))
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "plus.magnifyingglass")
+                    .font(.title3.weight(.semibold))
+                Text("画面缩放").font(.headline)
+            }
+            Text(valueLabel)
+                .font(.title2.bold().monospacedDigit())
+            Text(scale <= PhonePlayerZoomPolicy.minimumScale ? "原始大小" : "双指捏合可缩小")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.76))
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 15)
+        .frame(minWidth: 168)
+        .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("playerZoom")
+        .accessibilityLabel("画面缩放")
+        .accessibilityValue(valueLabel)
+    }
+}
+
 private struct PhonePlayerSeekHUD: View {
     let seek: PhonePlayerSeek
 
@@ -748,6 +954,7 @@ struct PhoneVideoSurface: UIViewRepresentable {
 private struct PhoneVideoGestures: UIViewRepresentable {
     let landscape: Bool
     let canSeek: Bool
+    let canZoom: Bool
     let tap: () -> Void
     let doubleTap: () -> Void
     let hold: (Bool) -> Void
@@ -758,6 +965,7 @@ private struct PhoneVideoGestures: UIViewRepresentable {
         CGFloat
     ) -> Void
     let seek: (PhonePlayerGesturePhase, CGFloat, CGFloat) -> Void
+    let zoom: (PhonePlayerGesturePhase, CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -775,11 +983,16 @@ private struct PhoneVideoGestures: UIViewRepresentable {
         press.allowableMovement = 18
         press.delegate = target
         let pan = UIPanGestureRecognizer(target: target, action: #selector(Coordinator.pan))
+        pan.maximumNumberOfTouches = 1
         pan.delegate = target
+        let pinch = UIPinchGestureRecognizer(target: target, action: #selector(Coordinator.pinch))
+        pinch.delegate = target
+        target.attach(pan: pan)
         view.addGestureRecognizer(single)
         view.addGestureRecognizer(double)
         view.addGestureRecognizer(press)
         view.addGestureRecognizer(pan)
+        view.addGestureRecognizer(pinch)
         return view
     }
 
@@ -789,13 +1002,24 @@ private struct PhoneVideoGestures: UIViewRepresentable {
         var actions: PhoneVideoGestures
         private var activeIntent: PhonePlayerGestureIntent?
         private var pendingIntent: PhonePlayerGestureIntent?
+        private weak var panGesture: UIPanGestureRecognizer?
+        private var pinching = false
         init(_ actions: PhoneVideoGestures) { self.actions = actions }
+
+        func attach(pan: UIPanGestureRecognizer) {
+            panGesture = pan
+        }
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             if let pan = gesture as? UIPanGestureRecognizer {
+                guard !pinching, pan.numberOfTouches <= 1 else { return false }
                 pendingIntent = panIntent(pan)
                 return pendingIntent != nil
             }
+            if gesture is UIPinchGestureRecognizer {
+                return actions.canZoom && gesture.view?.window != nil
+            }
+            guard !pinching else { return false }
             guard let window = gesture.view?.window else { return false }
             return gesture.location(in: window).x > PhonePlayerGesturePolicy.minimumLeadingInset
         }
@@ -822,16 +1046,62 @@ private struct PhoneVideoGestures: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            (gestureRecognizer is UILongPressGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
+            ((gestureRecognizer is UIPinchGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
+                || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
+                || (gestureRecognizer is UIPinchGestureRecognizer && otherGestureRecognizer is UILongPressGestureRecognizer)
+                || (gestureRecognizer is UILongPressGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer))
+                || (gestureRecognizer is UILongPressGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
                 || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UILongPressGestureRecognizer)
         }
 
         @objc func single() { actions.tap() }
         @objc func double() { actions.doubleTap() }
+        @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                guard actions.canZoom else { return }
+                pinching = true
+                cancelActiveGesture()
+                panGesture?.isEnabled = false
+                actions.hold(false)
+                actions.zoom(.began, gesture.scale)
+            case .changed:
+                guard pinching else { return }
+                actions.zoom(.changed, gesture.scale)
+            case .ended:
+                guard pinching else { return }
+                actions.zoom(.ended, gesture.scale)
+                finishPinch()
+            case .cancelled, .failed:
+                guard pinching else { return }
+                actions.zoom(.cancelled, gesture.scale)
+                finishPinch()
+            default:
+                break
+            }
+        }
+
+        private func cancelActiveGesture() {
+            pendingIntent = nil
+            guard let activeIntent else { return }
+            switch activeIntent {
+            case .adjust(let kind):
+                actions.adjust(.cancelled, kind, .zero, 0)
+            case .seek:
+                actions.seek(.cancelled, 0, 0)
+            }
+            self.activeIntent = nil
+        }
+
+        private func finishPinch() {
+            pinching = false
+            panGesture?.isEnabled = true
+        }
+
         @objc func press(_ gesture: UILongPressGestureRecognizer) {
             switch gesture.state {
             case .began:
-                guard activeIntent == nil else { return }
+                guard !pinching, activeIntent == nil else { return }
                 actions.hold(true)
             case .ended, .cancelled, .failed: actions.hold(false)
             default: break
@@ -843,6 +1113,7 @@ private struct PhoneVideoGestures: UIViewRepresentable {
             let translation = gesture.translation(in: window)
             switch gesture.state {
             case .began:
+                guard !pinching else { return }
                 guard let intent = pendingIntent ?? panIntent(gesture) else { return }
                 pendingIntent = nil
                 activeIntent = intent
@@ -854,6 +1125,7 @@ private struct PhoneVideoGestures: UIViewRepresentable {
                     actions.seek(.began, translation.x, window.bounds.width)
                 }
             case .changed:
+                guard !pinching else { return }
                 guard let activeIntent else { return }
                 switch activeIntent {
                 case .adjust(let kind):
