@@ -179,17 +179,11 @@ struct LocalVideoList: View {
     var deleteVideo: ((LocalVideo) throws -> Void)? = nil
     @ViewState private var deletePrompt: LocalDeletePrompt?
     @ViewState private var hoveredID: String?
+    @Environment(\.colorScheme) private var scheme
 
-    private enum LocalDeletePrompt: Identifiable {
+    private enum LocalDeletePrompt {
         case confirm(LocalVideo)
         case error(String)
-
-        var id: String {
-            switch self {
-            case .confirm(let video): "confirm-\(video.id)"
-            case .error(let message): "error-\(message)"
-            }
-        }
     }
 
     private var columns: [GridItem] {
@@ -211,49 +205,166 @@ struct LocalVideoList: View {
         let currentID = playlist.current.flatMap { index in
             playlist.files.indices.contains(index) ? playlist.files[index].id : nil
         }
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                        ForEach(visibleFiles) { file in
-                            card(file: file, active: file.id == currentID)
-                                .id(file.id)
+        ZStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                            ForEach(visibleFiles) { file in
+                                card(file: file, active: file.id == currentID)
+                                    .id(file.id)
+                            }
+                        }
+                        if playlist.skipped {
+                            Text("已跳过无法读取的项目").foregroundStyle(.secondary)
+                                .padding(.vertical, 6)
                         }
                     }
-                    if playlist.skipped {
-                        Text("已跳过无法读取的项目").foregroundStyle(.secondary)
-                            .padding(.vertical, 6)
+                }
+                .onChange(of: playlist.current, initial: true) {
+                    if let current = playlist.current, playlist.files.indices.contains(current) {
+                        let target = playlist.files[current].id
+                        if visibleFiles.contains(where: { $0.id == target }) {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
                     }
                 }
             }
-            .onChange(of: playlist.current, initial: true) {
-                if let current = playlist.current, playlist.files.indices.contains(current) {
-                    let target = playlist.files[current].id
-                    if visibleFiles.contains(where: { $0.id == target }) {
-                        proxy.scrollTo(target, anchor: .center)
-                    }
+            if deletePrompt != nil {
+                deleteOverlay
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                    .zIndex(10)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: deletePrompt != nil)
+    }
+
+    @ViewBuilder
+    private var deleteOverlay: some View {
+        if let deletePrompt {
+            ZStack {
+                Color.black.opacity(scheme == .dark ? 0.44 : 0.26)
+                    .contentShape(Rectangle())
+                    .onTapGesture { self.deletePrompt = nil }
+                switch deletePrompt {
+                case .confirm(let video):
+                    deleteConfirmation(video)
+                case .error(let message):
+                    deleteError(message)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .alert(item: $deletePrompt) { prompt in
-            switch prompt {
-            case .confirm(let video):
-                Alert(
-                    title: Text("永久删除这个视频？"),
-                    message: Text("“\(displayName(for: video))”将从 Mac 上彻底删除，不会进入废纸篓，删除后无法恢复。"),
-                    primaryButton: .destructive(Text("永久删除")) {
-                        delete(video)
-                    },
-                    secondaryButton: .cancel(Text("取消"))
-                )
-            case .error(let message):
-                Alert(
-                    title: Text("删除失败"),
-                    message: Text(message),
-                    dismissButton: .default(Text("知道了"))
-                )
+    }
+
+    private func deleteConfirmation(_ video: LocalVideo) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(Color(red: 1, green: 0.22, blue: 0.28).opacity(scheme == .dark ? 0.20 : 0.12))
+                    Image(systemName: "trash.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color(red: 1, green: 0.24, blue: 0.30))
+                }
+                .frame(width: 46, height: 46)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("永久删除这个视频？")
+                        .font(.system(size: 19, weight: .bold))
+                    Text(displayName(for: video))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+            }
+            Text("此操作会直接移除 Mac 上的原文件。\n不会进入废纸篓，删除后无法恢复。")
+                .font(.system(size: 13.5))
+                .foregroundStyle(.secondary)
+                .lineSpacing(3)
+            HStack(spacing: 10) {
+                Spacer()
+                Button("取消") { deletePrompt = nil }
+                    .buttonStyle(.appSecondary)
+                    .keyboardShortcut(.cancelAction)
+                Button {
+                    delete(video)
+                } label: {
+                    Label("永久删除", systemImage: "trash.fill")
+                }
+                .buttonStyle(.destructiveAction)
             }
         }
+        .padding(22)
+        .frame(width: 450)
+        .background(dialogBackground)
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(
+                    scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08),
+                    lineWidth: 1
+                )
+        }
+        .shadow(
+            color: .black.opacity(scheme == .dark ? 0.52 : 0.20),
+            radius: 30,
+            y: 14
+        )
+    }
+
+    private func deleteError(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 14) {
+                ZStack {
+                    Circle().fill(Color.orange.opacity(scheme == .dark ? 0.20 : 0.12))
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.orange)
+                }
+                .frame(width: 46, height: 46)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("删除失败")
+                        .font(.system(size: 19, weight: .bold))
+                    Text("文件没有被移除")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            Text(message)
+                .font(.system(size: 13.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("知道了") { deletePrompt = nil }
+                    .buttonStyle(.appSecondary)
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 430)
+        .background(dialogBackground)
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(
+                    scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08),
+                    lineWidth: 1
+                )
+        }
+        .shadow(
+            color: .black.opacity(scheme == .dark ? 0.52 : 0.20),
+            radius: 30,
+            y: 14
+        )
+    }
+
+    private var dialogBackground: some View {
+        RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .fill(scheme == .dark
+                ? Color(red: 0.105, green: 0.112, blue: 0.145)
+                : Color(red: 0.985, green: 0.985, blue: 0.992))
     }
 
     private func card(file: LocalVideo, active: Bool) -> some View {
@@ -288,10 +399,15 @@ struct LocalVideoList: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
                 .foregroundStyle(active ? Color.coral : Color.primary)
-                .background(active ? Color.coral.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 12))
+                .background(
+                    active
+                        ? Color.coral.opacity(0.11)
+                        : (hoveredID == file.id ? Color.primary.opacity(0.045) : .clear),
+                    in: RoundedRectangle(cornerRadius: 12)
+                )
                 .contentShape(RoundedRectangle(cornerRadius: 12))
             }
-            .buttonStyle(HoverStyle())
+            .buttonStyle(LocalCardButtonStyle())
             .accessibilityLabel(file.url.lastPathComponent)
             .accessibilityValue(status)
 
@@ -299,12 +415,25 @@ struct LocalVideoList: View {
                 Button {
                     deletePrompt = .confirm(file)
                 } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12, weight: .semibold))
+                    Label("删除", systemImage: "trash.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(.black.opacity(0.72), in: Circle())
-                        .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 1))
+                        .padding(.horizontal, 10).frame(height: 30)
+                        .background(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 1, green: 0.30, blue: 0.34),
+                                    Color(red: 0.86, green: 0.11, blue: 0.18)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: Capsule()
+                        )
+                        .overlay {
+                            Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1)
+                        }
+                        .shadow(color: .black.opacity(0.28), radius: 7, y: 3)
                 }
                 .buttonStyle(.plain)
                 .padding(13)
@@ -314,6 +443,7 @@ struct LocalVideoList: View {
                 .transition(.opacity)
             }
         }
+        .contentShape(Rectangle())
         .onHover { hovering in
             if hovering {
                 hoveredID = file.id
@@ -335,17 +465,12 @@ struct LocalVideoList: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(file.url.path, forType: .string)
             }
-            if deleteVideo != nil {
-                Divider()
-                Button("永久删除…", role: .destructive) {
-                    deletePrompt = .confirm(file)
-                }
-            }
         }
     }
 
     private func delete(_ file: LocalVideo) {
         guard let deleteVideo else { return }
+        deletePrompt = nil
         do {
             try deleteVideo(file)
         } catch {
@@ -354,5 +479,13 @@ struct LocalVideoList: View {
                 deletePrompt = .error(message)
             }
         }
+    }
+}
+
+private struct LocalCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
     }
 }

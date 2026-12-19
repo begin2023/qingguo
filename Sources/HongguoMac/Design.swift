@@ -48,3 +48,41 @@ struct AppSecondaryButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == AppSecondaryButtonStyle {
     static var appSecondary: AppSecondaryButtonStyle { AppSecondaryButtonStyle() }
 }
+
+struct DestructiveActionButtonStyle: ButtonStyle {
+    @ViewState private var hover = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 16).frame(height: 36)
+            .foregroundStyle(.white)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(red: 1, green: 0.30, blue: 0.34),
+                        Color(red: 0.86, green: 0.11, blue: 0.18)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().strokeBorder(.white.opacity(hover ? 0.28 : 0.12), lineWidth: 1)
+            }
+            .shadow(
+                color: Color(red: 0.78, green: 0.08, blue: 0.15).opacity(hover ? 0.34 : 0.20),
+                radius: hover ? 10 : 6,
+                y: hover ? 4 : 2
+            )
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .onHover { hover = $0 }
+            .animation(.easeOut(duration: 0.12), value: hover)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+    }
+}
+
+extension ButtonStyle where Self == DestructiveActionButtonStyle {
+    static var destructiveAction: DestructiveActionButtonStyle { DestructiveActionButtonStyle() }
+}
