@@ -6,57 +6,103 @@ struct PhonePlayerAdjustmentTests {
     @Test func leftAndRightSidesAreSelectedFromGestureStart() {
         let size = CGSize(width: 956, height: 440)
         let upward = CGPoint(x: 4, y: -120)
-        #expect(PhonePlayerGesturePolicy.kind(
+        #expect(PhonePlayerGesturePolicy.intent(
             startLocation: CGPoint(x: 160, y: 220), size: size,
-            translation: upward, isLandscape: true
-        ) == .brightness)
-        #expect(PhonePlayerGesturePolicy.kind(
+            translation: upward, isLandscape: true, canSeek: true
+        ) == .adjust(.brightness))
+        #expect(PhonePlayerGesturePolicy.intent(
             startLocation: CGPoint(x: 800, y: 220), size: size,
-            translation: upward, isLandscape: true
-        ) == .volume)
+            translation: upward, isLandscape: true, canSeek: true
+        ) == .adjust(.volume))
 
         let crossedCenter = PhonePlayerGesturePolicy.startLocation(
             location: CGPoint(x: 500, y: 220), translation: CGPoint(x: 160, y: -120)
         )
         #expect(crossedCenter.x == 340)
-        #expect(PhonePlayerGesturePolicy.kind(
+        #expect(PhonePlayerGesturePolicy.intent(
             startLocation: crossedCenter, size: size,
-            translation: upward, isLandscape: true
-        ) == .brightness)
+            translation: upward, isLandscape: true, canSeek: true
+        ) == .adjust(.brightness))
     }
 
-    @Test func horizontalAndEdgeGesturesAreNotAdjustments() {
+    @Test func horizontalSwipesSeekInPortraitAndLandscape() {
         let size = CGSize(width: 956, height: 440)
-        let vertical = CGPoint(x: 20, y: -80)
-        #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: CGPoint(x: 20, y: 220), size: size,
-            translation: vertical, isLandscape: true
-        ) == nil)
-        #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: CGPoint(x: 956, y: 220), size: size,
-            translation: vertical, isLandscape: true
-        ) == nil)
-        #expect(PhonePlayerGesturePolicy.kind(
+        #expect(PhonePlayerGesturePolicy.intent(
             startLocation: CGPoint(x: 160, y: 220), size: size,
-            translation: CGPoint(x: 100, y: -40), isLandscape: true
-        ) == nil)
-        #expect(PhonePlayerGesturePolicy.kind(
+            translation: CGPoint(x: 100, y: 0), isLandscape: true, canSeek: true
+        ) == .seek)
+        #expect(PhonePlayerGesturePolicy.intent(
+            startLocation: CGPoint(x: 220, y: 478), size: CGSize(width: 440, height: 956),
+            translation: CGPoint(x: -100, y: 0), isLandscape: false, canSeek: true
+        ) == .seek)
+        #expect(PhonePlayerGesturePolicy.intent(
             startLocation: CGPoint(x: 160, y: 220), size: size,
-            translation: .zero, isLandscape: true
-        ) == nil)
-        #expect(PhonePlayerGesturePolicy.kind(
-            startLocation: CGPoint(x: 160, y: 220),
-            size: CGSize(width: 440, height: 956),
-            translation: vertical, isLandscape: false
-        ) == nil)
+            translation: CGPoint(x: 100, y: -40), isLandscape: true, canSeek: true
+        ) == .seek)
     }
 
     @Test func diagonalGestureWithVerticalIntentIsAccepted() {
         let size = CGSize(width: 956, height: 440)
-        #expect(PhonePlayerGesturePolicy.kind(
+        #expect(PhonePlayerGesturePolicy.intent(
             startLocation: CGPoint(x: 160, y: 220), size: size,
-            translation: CGPoint(x: 40, y: -100), isLandscape: true
-        ) == .brightness)
+            translation: CGPoint(x: 40, y: -100), isLandscape: true, canSeek: true
+        ) == .adjust(.brightness))
+    }
+
+    @Test func disabledPortraitVerticalAndEdgeGesturesAreRejected() {
+        let landscape = CGSize(width: 956, height: 440)
+        let portrait = CGSize(width: 440, height: 956)
+        let vertical = CGPoint(x: 20, y: -80)
+        #expect(PhonePlayerGesturePolicy.intent(
+            startLocation: CGPoint(x: 20, y: 220), size: landscape,
+            translation: vertical, isLandscape: true, canSeek: true
+        ) == nil)
+        #expect(PhonePlayerGesturePolicy.intent(
+            startLocation: CGPoint(x: 956, y: 220), size: landscape,
+            translation: vertical, isLandscape: true, canSeek: true
+        ) == nil)
+        #expect(PhonePlayerGesturePolicy.intent(
+            startLocation: CGPoint(x: 160, y: 220), size: landscape,
+            translation: .zero, isLandscape: true, canSeek: true
+        ) == nil)
+        #expect(PhonePlayerGesturePolicy.intent(
+            startLocation: CGPoint(x: 160, y: 220), size: landscape,
+            translation: CGPoint(x: 120, y: 0), isLandscape: true, canSeek: false
+        ) == nil)
+        #expect(PhonePlayerGesturePolicy.intent(
+            startLocation: CGPoint(x: 160, y: 478), size: portrait,
+            translation: vertical, isLandscape: false, canSeek: true
+        ) == nil)
+        #expect(PhonePlayerGesturePolicy.intent(
+            startLocation: CGPoint(x: 20, y: 478), size: portrait,
+            translation: CGPoint(x: 100, y: 0), isLandscape: false, canSeek: true
+        ) == nil)
+    }
+
+    @Test func seekTargetScalesWithWidthAndClampsToDuration() {
+        let forward = PhonePlayerSeekPolicy.target(
+            start: 10, translationX: 200, width: 400, duration: 60
+        )
+        let backward = PhonePlayerSeekPolicy.target(
+            start: 10, translationX: -200, width: 400, duration: 60
+        )
+        #expect(forward == 40)
+        #expect(backward == 0)
+        #expect(PhonePlayerSeekPolicy.target(
+            start: 55, translationX: 400, width: 400, duration: 60
+        ) == 60)
+        #expect(PhonePlayerSeekPolicy.target(
+            start: 5, translationX: -400, width: 400, duration: 60
+        ) == 0)
+        #expect(PhonePlayerSeekPolicy.target(
+            start: 30, translationX: 200, width: 400, duration: 600
+        ) == 180)
+        #expect(PhonePlayerSeekPolicy.target(
+            start: 5, translationX: 200, width: 400, duration: 10
+        ) == 10)
+        #expect(PhonePlayerSeekPolicy.target(
+            start: 5, translationX: 200, width: 0, duration: 10
+        ) == 5)
     }
 
     @Test func upwardIncreasesAndDownwardDecreases() {

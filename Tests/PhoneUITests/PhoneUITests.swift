@@ -496,6 +496,68 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
     }
 
+    @MainActor func testHorizontalSeekGesture() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+
+        let hud = app.descendants(matching: .any)["playerSeek"]
+        let elapsed = app.staticTexts["playerElapsed"]
+
+        func drag(fromX: CGFloat, toX: CGFloat, y: CGFloat = 0.42) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: fromX, dy: y))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: toX, dy: y))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+
+        func targetClock() throws -> String {
+            let value = try XCTUnwrap(hud.value as? String)
+            return try XCTUnwrap(value.components(separatedBy: " / ").first)
+        }
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 4))
+
+        drag(fromX: 0.25, toX: 0.75)
+        XCTAssertTrue(hud.waitForExistence(timeout: 2), "右滑没有显示进度提示")
+        XCTAssertEqual(hud.label, "快进")
+        let forwardTarget = try targetClock()
+        XCTAssertNotEqual(forwardTarget, "00:00")
+        capture("portrait-seek-forward")
+        XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["关闭本地播放"].exists, "隐藏控制栏时滑动进度后不应自动弹出控制栏")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForExistence(timeout: 4))
+        waitUntil(NSPredicate(format: "label == %@", forwardTarget), for: elapsed,
+                  timeout: 4, message: "右滑后播放器没有跳到目标时间")
+
+        drag(fromX: 0.75, toX: 0.25)
+        XCTAssertTrue(hud.waitForExistence(timeout: 2), "左滑没有显示进度提示")
+        XCTAssertEqual(hud.label, "快退")
+        let backwardTarget = try targetClock()
+        capture("portrait-seek-backward")
+        XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
+        waitUntil(NSPredicate(format: "label == %@", backwardTarget), for: elapsed,
+                  timeout: 4, message: "左滑后播放器没有回到目标时间")
+
+        rotate(app, to: .landscapeLeft)
+        drag(fromX: 0.25, toX: 0.72, y: 0.42)
+        XCTAssertTrue(hud.waitForExistence(timeout: 2), "横屏右滑没有显示进度提示")
+        XCTAssertEqual(hud.label, "快进")
+        let landscapeTarget = try targetClock()
+        capture("landscape-seek-forward")
+        XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
+        waitUntil(NSPredicate(format: "label == %@", landscapeTarget), for: elapsed,
+                  timeout: 4, message: "横屏右滑后播放器没有跳到目标时间")
+    }
+
     @MainActor func testLocalPlaylistAndPlayer() throws {
         let app = launch(localFiles: true)
         app.tabBars.buttons["本地"].tap()

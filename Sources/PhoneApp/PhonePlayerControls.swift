@@ -79,12 +79,15 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     @State private var adjustment: PhonePlayerAdjustment?
     @State private var adjustmentStartValue = 0.0
     @State private var adjustmentToken = UUID()
+    @State private var seekState: PhonePlayerSeek?
+    @State private var seekToken = UUID()
     @State private var originalBrightness: Double?
     @State private var lastAppliedBrightness: Double?
 
     private var speed: PlaybackRate { PlaybackRate.resolve(rate) }
     private var controlsVisible: Bool {
-        (visible || !ready || ended) && !boosting && adjustment == nil && panel == nil
+        (visible || !ready || ended) && !boosting && adjustment == nil
+            && seekState == nil && panel == nil
     }
 
     var body: some View {
@@ -127,6 +130,13 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
                                    value: adjustment.isActive)
                 }
+                if let seekState {
+                    PhonePlayerSeekHUD(seek: seekState)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        .allowsHitTesting(false)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
+                                   value: seekState.isActive)
+                }
                 if let panel {
                     Color.black.opacity(landscape ? 0 : 0.32)
                         .contentShape(Rectangle())
@@ -145,47 +155,52 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: panel)
             .onChange(of: landscape) {
                 if !landscape { cancelAdjustment() }
+                cancelSeek()
             }
         }
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .statusBarHidden(!controlsVisible || panel != nil)
         .persistentSystemOverlays(controlsVisible ? .automatic : .hidden)
-        .phoneEdgeSwipeBack(enabled: panel == nil && !seeking) { dismiss() }
+        .phoneEdgeSwipeBack(enabled: panel == nil && !seeking && seekState == nil) { dismiss() }
         .task(id: hideToken) {
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard ready, playbackStatus == .playing, !seeking, !boosting,
-                  adjustment == nil, panel == nil, !voiceOver else { return }
+                  adjustment == nil, seekState == nil, panel == nil, !voiceOver else { return }
             withAnimation(.easeOut(duration: 0.2)) { visible = false }
         }
         .onReceive(player.publisher(for: \.timeControlStatus).removeDuplicates()) { status in
             guard playbackStatus != status else { return }
             playbackStatus = status
             if status == .paused { endBoost() }
-            reveal()
+            if seekState == nil { reveal() }
         }
         .onChange(of: ready) {
             if !ready {
                 endBoost()
                 seeking = false
                 cancelAdjustment()
+                cancelSeek()
             }
             reveal()
         }
         .onChange(of: panel) {
             endBoost()
             cancelAdjustment()
+            cancelSeek()
             reveal()
         }
         .onChange(of: phase) {
             if phase != .active {
                 endBoost()
                 cancelAdjustment()
+                cancelSeek()
             }
             if phase == .background { restoreBrightnessIfUnchanged() }
             if phase == .active { syncBrightnessBaselineOnActive() }
         }
         .onChange(of: ObjectIdentifier(player)) {
+            cancelSeek(restore: false)
             player.volume = Float(volume)
         }
         .onChange(of: rate) { if !boosting { player.applyPlaybackRate(speed) } }
@@ -196,25 +211,39 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         .onDisappear {
             endBoost()
             cancelAdjustment()
+            cancelSeek(restore: false)
             restoreBrightnessIfUnchanged()
         }
     }
 
     private func touchSurface(landscape: Bool) -> some View {
-        PhoneVideoGestures(landscape: landscape, tap: {
-            if visible && ready { visible = false } else { reveal() }
-        }, doubleTap: {
-            if ready { togglePlay(); reveal() }
-        }, hold: { pressed in
-            if !pressed { endBoost(); return }
-            guard adjustment?.isActive != true,
-                  ready, !seeking, !ended, phase == .active, player.timeControlStatus == .playing,
-                  player.rate > 0, player.rate < 2 else { return }
-            boosting = true
-            player.rate = 2
-        }, adjust: { gesturePhase, kind, translation, height in
-            adjust(gesturePhase, kind: kind, translation: translation, height: height)
-        })
+        PhoneVideoGestures(
+            landscape: landscape,
+            canSeek: ready && duration.isFinite && duration > 0 && phase == .active
+                && panel == nil && adjustment?.isActive != true,
+            tap: {
+                if visible && ready { visible = false } else { reveal() }
+            },
+            doubleTap: {
+                if ready { togglePlay(); reveal() }
+            },
+            hold: { pressed in
+                if !pressed { endBoost(); return }
+                guard adjustment?.isActive != true,
+                      seekState?.isActive != true,
+                      ready, !seeking, !ended, phase == .active,
+                      player.timeControlStatus == .playing,
+                      player.rate > 0, player.rate < 2 else { return }
+                boosting = true
+                player.rate = 2
+            },
+            adjust: { gesturePhase, kind, translation, height in
+                adjust(gesturePhase, kind: kind, translation: translation, height: height)
+            },
+            seek: { gesturePhase, translationX, width in
+                seek(gesturePhase, translationX: translationX, width: width)
+            }
+        )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -231,7 +260,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     }
 
     private func adjust(
-        _ gesturePhase: PhonePlayerAdjustmentPhase,
+        _ gesturePhase: PhonePlayerGesturePhase,
         kind: PhonePlayerAdjustmentKind,
         translation: CGPoint,
         height: CGFloat
@@ -271,6 +300,84 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             current.isActive = false
             adjustment = current
             scheduleAdjustmentDismissal()
+        }
+    }
+
+    private func seek(
+        _ gesturePhase: PhonePlayerGesturePhase,
+        translationX: CGFloat,
+        width: CGFloat
+    ) {
+        let total = duration.isFinite ? max(0, duration) : 0
+        switch gesturePhase {
+        case .began:
+            guard ready, total > 0, phase == .active, panel == nil else { return }
+            if seekState?.isActive == true { cancelSeek() }
+            endBoost()
+            cancelAdjustment()
+            let start = min(total, max(0, seconds.isFinite ? seconds : 0))
+            seekToken = UUID()
+            seeking = true
+            scrub(true)
+            seekState = PhonePlayerSeek(
+                start: start, target: start, duration: total, isActive: true
+            )
+        case .changed:
+            guard var current = seekState, current.isActive else { return }
+            current.target = PhonePlayerSeekPolicy.target(
+                start: current.start,
+                translationX: translationX,
+                width: width,
+                duration: current.duration
+            )
+            seekState = current
+        case .ended:
+            guard let current = seekState, current.isActive else { return }
+            finishSeek(
+                PhonePlayerSeekPolicy.target(
+                    start: current.start,
+                    translationX: translationX,
+                    width: width,
+                    duration: current.duration
+                ),
+                duration: current.duration
+            )
+        case .cancelled:
+            guard let current = seekState, current.isActive else { return }
+            finishSeek(current.start, duration: current.duration)
+        }
+    }
+
+    private func finishSeek(_ target: Double, duration: Double) {
+        seconds = target
+        seeking = false
+        scrub(false)
+        let token = UUID()
+        seekToken = token
+        seekState = PhonePlayerSeek(
+            start: seekState?.start ?? target,
+            target: target,
+            duration: duration,
+            isActive: false
+        )
+        if visible { hideToken = UUID() }
+        Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(1_500)) }
+            catch { return }
+            guard seekToken == token, seekState?.isActive == false else { return }
+            seekState = nil
+        }
+    }
+
+    private func cancelSeek(restore: Bool = true) {
+        guard let current = seekState else { return }
+        seekToken = UUID()
+        seekState = nil
+        guard current.isActive else { return }
+        seeking = false
+        if restore {
+            seconds = current.start
+            scrub(false)
         }
     }
 
@@ -538,6 +645,77 @@ private struct PhonePlayerAdjustmentHUD: View {
     }
 }
 
+private struct PhonePlayerSeekHUD: View {
+    let seek: PhonePlayerSeek
+
+    private var title: String {
+        if seek.delta > 0.5 { return "快进" }
+        if seek.delta < -0.5 { return "快退" }
+        return "调整进度"
+    }
+
+    private var symbol: String {
+        if seek.delta > 0.5 { return "forward.end.fill" }
+        if seek.delta < -0.5 { return "backward.end.fill" }
+        return "slider.horizontal.3"
+    }
+
+    private var deltaLabel: String {
+        let amount = clock(abs(seek.delta))
+        if seek.delta > 0.5 { return "+\(amount)" }
+        if seek.delta < -0.5 { return "-\(amount)" }
+        return amount
+    }
+
+    private var progress: Double {
+        guard seek.duration > 0 else { return 0 }
+        return min(1, max(0, seek.target / seek.duration))
+    }
+
+    private func clock(_ value: Double) -> String {
+        let total = max(0, Int(value.isFinite ? value : 0))
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    var body: some View {
+        VStack(spacing: 11) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.title3.weight(.semibold))
+                Text(title).font(.headline)
+                Spacer(minLength: 10)
+                Text(deltaLabel)
+                    .font(.subheadline.bold().monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(clock(seek.target))
+                    .font(.title2.bold().monospacedDigit())
+                Text("/ \(clock(seek.duration))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.68))
+                Spacer(minLength: 0)
+            }
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.22))
+                    Capsule().fill(.white)
+                        .frame(width: geometry.size.width * progress)
+                }
+            }
+            .frame(height: 5)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .frame(width: 230)
+        .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("playerSeek")
+        .accessibilityLabel(title)
+        .accessibilityValue("\(clock(seek.target)) / \(clock(seek.duration))")
+    }
+}
+
 struct PhoneVideoSurface: UIViewRepresentable {
     final class Surface: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -557,15 +735,17 @@ struct PhoneVideoSurface: UIViewRepresentable {
 
 private struct PhoneVideoGestures: UIViewRepresentable {
     let landscape: Bool
+    let canSeek: Bool
     let tap: () -> Void
     let doubleTap: () -> Void
     let hold: (Bool) -> Void
     let adjust: (
-        PhonePlayerAdjustmentPhase,
+        PhonePlayerGesturePhase,
         PhonePlayerAdjustmentKind,
         CGPoint,
         CGFloat
     ) -> Void
+    let seek: (PhonePlayerGesturePhase, CGFloat, CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -595,26 +775,35 @@ private struct PhoneVideoGestures: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var actions: PhoneVideoGestures
-        private var activeKind: PhonePlayerAdjustmentKind?
+        private var activeIntent: PhonePlayerGestureIntent?
+        private var pendingIntent: PhonePlayerGestureIntent?
         init(_ actions: PhoneVideoGestures) { self.actions = actions }
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             if let pan = gesture as? UIPanGestureRecognizer {
-                guard let window = pan.view?.window else { return false }
-                let translation = pan.translation(in: window)
-                let start = PhonePlayerGesturePolicy.startLocation(
-                    location: pan.location(in: window),
-                    translation: translation
-                )
-                return PhonePlayerGesturePolicy.kind(
-                    startLocation: start,
-                    size: window.bounds.size,
-                    translation: translation,
-                    isLandscape: actions.landscape
-                ) != nil
+                pendingIntent = panIntent(pan)
+                return pendingIntent != nil
             }
             guard let window = gesture.view?.window else { return false }
             return gesture.location(in: window).x > PhonePlayerGesturePolicy.minimumLeadingInset
+        }
+
+        private func panIntent(_ gesture: UIPanGestureRecognizer) -> PhonePlayerGestureIntent? {
+            guard let window = gesture.view?.window else { return nil }
+            let translation = gesture.translation(in: window)
+            let velocity = gesture.velocity(in: window)
+            let direction = hypot(translation.x, translation.y) >= 8 ? translation : velocity
+            let start = PhonePlayerGesturePolicy.startLocation(
+                location: gesture.location(in: window),
+                translation: translation
+            )
+            return PhonePlayerGesturePolicy.intent(
+                startLocation: start,
+                size: window.bounds.size,
+                translation: direction,
+                isLandscape: actions.landscape,
+                canSeek: actions.canSeek
+            )
         }
 
         func gestureRecognizer(
@@ -629,7 +818,9 @@ private struct PhoneVideoGestures: UIViewRepresentable {
         @objc func double() { actions.doubleTap() }
         @objc func press(_ gesture: UILongPressGestureRecognizer) {
             switch gesture.state {
-            case .began: actions.hold(true)
+            case .began:
+                guard activeIntent == nil else { return }
+                actions.hold(true)
             case .ended, .cancelled, .failed: actions.hold(false)
             default: break
             }
@@ -640,39 +831,51 @@ private struct PhoneVideoGestures: UIViewRepresentable {
             let translation = gesture.translation(in: window)
             switch gesture.state {
             case .began:
-                let start = PhonePlayerGesturePolicy.startLocation(
-                    location: gesture.location(in: window),
-                    translation: translation
-                )
-                guard let kind = PhonePlayerGesturePolicy.kind(
-                    startLocation: start,
-                    size: window.bounds.size,
-                    translation: translation,
-                    isLandscape: actions.landscape
-                ) else { return }
-                activeKind = kind
+                guard let intent = pendingIntent ?? panIntent(gesture) else { return }
+                pendingIntent = nil
+                activeIntent = intent
                 actions.hold(false)
-                actions.adjust(.began, kind, translation, window.bounds.height)
+                switch intent {
+                case .adjust(let kind):
+                    actions.adjust(.began, kind, translation, window.bounds.height)
+                case .seek:
+                    actions.seek(.began, translation.x, window.bounds.width)
+                }
             case .changed:
-                guard let activeKind else { return }
-                guard actions.landscape else {
-                    actions.adjust(.cancelled, activeKind, translation, window.bounds.height)
-                    self.activeKind = nil
-                    return
+                guard let activeIntent else { return }
+                switch activeIntent {
+                case .adjust(let kind):
+                    guard actions.landscape else {
+                        actions.adjust(.cancelled, kind, translation, window.bounds.height)
+                        self.activeIntent = nil
+                        return
+                    }
+                    actions.adjust(.changed, kind, translation, window.bounds.height)
+                case .seek:
+                    actions.seek(.changed, translation.x, window.bounds.width)
                 }
-                actions.adjust(.changed, activeKind, translation, window.bounds.height)
             case .ended:
-                guard let activeKind else { return }
-                if actions.landscape {
-                    actions.adjust(.ended, activeKind, translation, window.bounds.height)
-                } else {
-                    actions.adjust(.cancelled, activeKind, translation, window.bounds.height)
+                guard let activeIntent else { return }
+                switch activeIntent {
+                case .adjust(let kind):
+                    if actions.landscape {
+                        actions.adjust(.ended, kind, translation, window.bounds.height)
+                    } else {
+                        actions.adjust(.cancelled, kind, translation, window.bounds.height)
+                    }
+                case .seek:
+                    actions.seek(.ended, translation.x, window.bounds.width)
                 }
-                self.activeKind = nil
+                self.activeIntent = nil
             case .cancelled, .failed:
-                guard let activeKind else { return }
-                actions.adjust(.cancelled, activeKind, translation, window.bounds.height)
-                self.activeKind = nil
+                guard let activeIntent else { return }
+                switch activeIntent {
+                case .adjust(let kind):
+                    actions.adjust(.cancelled, kind, translation, window.bounds.height)
+                case .seek:
+                    actions.seek(.cancelled, translation.x, window.bounds.width)
+                }
+                self.activeIntent = nil
             default:
                 break
             }

@@ -5,7 +5,7 @@ enum PhonePlayerAdjustmentKind: Equatable, Sendable {
     case volume
 }
 
-enum PhonePlayerAdjustmentPhase: Equatable, Sendable {
+enum PhonePlayerGesturePhase: Equatable, Sendable {
     case began
     case changed
     case ended
@@ -18,6 +18,37 @@ struct PhonePlayerAdjustment: Equatable, Sendable {
     var isActive: Bool
 }
 
+enum PhonePlayerGestureIntent: Equatable, Sendable {
+    case adjust(PhonePlayerAdjustmentKind)
+    case seek
+}
+
+struct PhonePlayerSeek: Equatable, Sendable {
+    let start: Double
+    var target: Double
+    let duration: Double
+    var isActive: Bool
+
+    var delta: Double { target - start }
+}
+
+enum PhonePlayerSeekPolicy {
+    static let minimumHorizontalTravel: CGFloat = 8
+    static let maximumSpan: Double = 300
+
+    static func target(
+        start: Double,
+        translationX: CGFloat,
+        width: CGFloat,
+        duration: Double
+    ) -> Double {
+        guard width > 0, duration > 0 else { return min(max(0, start), max(0, duration)) }
+        let span = min(maximumSpan, duration)
+        let delta = Double(translationX / width) * span
+        return min(duration, max(0, start + delta))
+    }
+}
+
 enum PhonePlayerGesturePolicy {
     static let minimumLeadingInset: CGFloat = 28
     static let minimumVerticalTravel: CGFloat = 1
@@ -28,20 +59,27 @@ enum PhonePlayerGesturePolicy {
         CGPoint(x: location.x - translation.x, y: location.y - translation.y)
     }
 
-    static func kind(
+    static func intent(
         startLocation: CGPoint,
         size: CGSize,
         translation: CGPoint,
-        isLandscape: Bool
-    ) -> PhonePlayerAdjustmentKind? {
-        guard isLandscape,
-              size.width > size.height,
-              size.width > 0,
+        isLandscape: Bool,
+        canSeek: Bool
+    ) -> PhonePlayerGestureIntent? {
+        guard size.width > 0,
               startLocation.x > minimumLeadingInset,
-              startLocation.x < size.width,
-              abs(translation.y) >= minimumVerticalTravel,
-              abs(translation.y) >= abs(translation.x) * 0.75 else { return nil }
-        return startLocation.x < size.width / 2 ? .brightness : .volume
+              startLocation.x < size.width else { return nil }
+        let horizontal = abs(translation.x)
+        let vertical = abs(translation.y)
+        if canSeek, horizontal >= PhonePlayerSeekPolicy.minimumHorizontalTravel,
+           horizontal > vertical * 1.1 {
+            return .seek
+        }
+        if isLandscape, size.width > size.height,
+           vertical >= minimumVerticalTravel, vertical >= horizontal * 0.75 {
+            return .adjust(startLocation.x < size.width / 2 ? .brightness : .volume)
+        }
+        return nil
     }
 
     static func adjustedValue(initial: Double, translationY: CGFloat, height: CGFloat) -> Double {
