@@ -15,8 +15,7 @@ struct EpisodePicker: View {
     }
 
     private var currentRow: Int? {
-        guard let current, let index = episodes.firstIndex(where: { $0.id == current.id }) else { return nil }
-        return index / columns
+        currentIndex.map { $0 / columns }
     }
 
     private var currentIndex: Int? {
@@ -39,31 +38,7 @@ struct EpisodePicker: View {
                 }
             }
             if episodes.count > 100 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(stride(from: 0, to: episodes.count, by: 50)), id: \.self) { start in
-                            let end = min(start + 50, episodes.count)
-                            let active = currentIndex.map { ($0 >= start && $0 < end) } ?? false
-                            Button {
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    position.scrollTo(id: start / columns, anchor: .top)
-                                }
-                            } label: {
-                                Text("\(episodes[start].number)–\(episodes[end - 1].number)")
-                                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(active ? Color.white : .primary)
-                                    .padding(.horizontal, 9).frame(height: 26)
-                                    .background(active ? Color(red: 0.83, green: 0.16, blue: 0.25)
-                                                        : Color.primary.opacity(scheme == .dark ? 0.1 : 0.06),
-                                                in: Capsule())
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(HoverStyle())
-                            .help("跳转到第 \(episodes[start].number)–\(episodes[end - 1].number) 集")
-                            .accessibilityAddTraits(active ? .isSelected : [])
-                        }
-                    }.padding(.horizontal, 1)
-                }
+                episodeRanges
             }
             ScrollView {
                 // Scroll to whole rows, including rows whose buttons are still offscreen.
@@ -82,6 +57,54 @@ struct EpisodePicker: View {
             .scrollPosition($position)
             .onChange(of: current?.id, initial: true) {
                 if let row = currentRow { position.scrollTo(id: row, anchor: .center) }
+            }
+        }
+    }
+
+    @ViewBuilder private var episodeRanges: some View {
+        let rangeSize = 50
+        let spacing: CGFloat = 6
+        let height: CGFloat = 26
+        let rangeColumns = Array(repeating: GridItem(.flexible(), spacing: spacing), count: 3)
+        let maxRows = 3
+        let starts = Array(stride(from: 0, to: episodes.count, by: rangeSize))
+        let activeStart = currentIndex.map { $0 / rangeSize * rangeSize }
+        let buttons = ForEach(starts, id: \.self) { start in
+            let end = min(start + rangeSize, episodes.count)
+            let active = activeStart == start
+            Button {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    position.scrollTo(id: start / columns, anchor: .top)
+                }
+            } label: {
+                Text("\(episodes[start].number)–\(episodes[end - 1].number)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .foregroundStyle(active ? Color.white : .primary)
+                    .padding(.horizontal, 9).frame(maxWidth: .infinity).frame(height: height)
+                    .background(active ? Color(red: 0.83, green: 0.16, blue: 0.25)
+                                       : Color.primary.opacity(scheme == .dark ? 0.1 : 0.06),
+                                in: Capsule())
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(HoverStyle())
+            .help("跳转到第 \(episodes[start].number)–\(episodes[end - 1].number) 集")
+            .accessibilityAddTraits(active ? .isSelected : [])
+        }
+        let grid = LazyVGrid(columns: rangeColumns, spacing: spacing) { buttons }
+        if starts.count <= rangeColumns.count * maxRows {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: spacing) { buttons }.fixedSize(horizontal: true, vertical: false)
+                grid
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            // Keep room for the episode list when there are many ranges.
+            ScrollViewReader { proxy in
+                ScrollView { grid }
+                    .frame(height: CGFloat(maxRows) * (height + spacing) - spacing)
+                    .onChange(of: activeStart, initial: true) {
+                        if let activeStart { proxy.scrollTo(activeStart, anchor: .center) }
+                    }
             }
         }
     }
