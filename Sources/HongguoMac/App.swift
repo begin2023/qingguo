@@ -22,7 +22,7 @@ struct HongguoApp: App {
         Window("轻果", id: "main") {
             Group {
                 if let library {
-                    Browser().environment(library)
+                    Browser().environment(library).focusEffectDisabled()
                 } else if failed {
                     Retry(message: "红果 SDK 初始化失败", action: start)
                 } else {
@@ -50,7 +50,7 @@ struct HongguoApp: App {
             PlaybackCommands()
             OpenCommands()
         }
-        Settings { Preferences() }
+        Settings { Preferences().focusEffectDisabled() }
     }
 
     private func start() {
