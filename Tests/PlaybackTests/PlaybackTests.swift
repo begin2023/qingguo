@@ -152,6 +152,92 @@ struct PlaybackTests {
         #expect(phone.progress(drama)?.seconds == 12)
     }
 
+    @MainActor @Test func selectiveHistoryDeletionSyncsAndCanBeUndone() async throws {
+        let macName = "PlaybackTests.selective.mac." + UUID().uuidString
+        let phoneName = "PlaybackTests.selective.phone." + UUID().uuidString
+        let macDefaults = try #require(UserDefaults(suiteName: macName))
+        let phoneDefaults = try #require(UserDefaults(suiteName: phoneName))
+        defer {
+            macDefaults.removePersistentDomain(forName: macName)
+            phoneDefaults.removePersistentDomain(forName: phoneName)
+        }
+        let client = try OpenhongguoClient.create()
+        let mac = Library(client: client, defaults: macDefaults)
+        let phone = Library(client: client, defaults: phoneDefaults)
+        let dramas = (1...3).map { Drama(id: "selective-\($0)", title: "\($0)", cover: "", count: 4) }
+        for drama in dramas { mac.record(drama, episode: 1, seconds: 3) }
+        phone.applyRemoteSync(mac.syncSnapshot)
+        try await Task.sleep(for: .milliseconds(10))
+        let removed = phone.removeHistory(ids: [dramas[0].id, dramas[1].id])
+        #expect(phone.history.map(\.drama.id) == [dramas[2].id])
+        mac.applyRemoteSync(phone.syncSnapshot)
+        #expect(mac.history.map(\.drama.id) == [dramas[2].id])
+        phone.applyRemoteSync(mac.syncSnapshot)
+        #expect(phone.history.map(\.drama.id) == [dramas[2].id])
+        try await Task.sleep(for: .milliseconds(10))
+        phone.restoreHistory(removed)
+        mac.applyRemoteSync(phone.syncSnapshot)
+        #expect(Set(mac.history.map(\.drama.id)) == Set(dramas.map(\.id)))
+    }
+
+    @MainActor @Test func historyGroupsStackSeasonsAndUseLatestSeason() throws {
+        let name = "PlaybackTests.historyGroups." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let seasons = (1...20).map { index in
+            Season(seriesId: "group-\(index)", title: "长篇 第\(index)季", index: index, episodeCount: 30)
+        }
+        let album = Album(id: "long-album", title: "长篇", seasons: seasons)
+        let records = seasons.map { season in
+            ProgressRecord(
+                drama: Drama(id: season.seriesId, title: season.title, cover: "", count: season.episodeCount),
+                episode: season.index + 1,
+                seconds: 12,
+                updatedAt: Date(timeIntervalSince1970: Double(100 - season.index))
+            )
+        }
+        let single = ProgressRecord(
+            drama: Drama(id: "standalone", title: "单部剧", cover: "", count: 4),
+            episode: 2,
+            seconds: 8,
+            updatedAt: Date(timeIntervalSince1970: 1)
+        )
+        defaults.set(try JSONEncoder().encode(records + [single]), forKey: "history")
+        defaults.set(try JSONEncoder().encode([album]), forKey: "historyAlbums")
+
+        let library = Library(client: try .create(), defaults: defaults)
+        let groups = library.historyGroups
+        #expect(groups.count == 2)
+        let grouped = try #require(groups.first { $0.id == "album:long-album" })
+        #expect(grouped.records.count == 20)
+        #expect(grouped.latest.drama.id == "group-20")
+        #expect(grouped.latest.episode == 21)
+        #expect(grouped.records.map(\.drama.id) == seasons.reversed().map(\.seriesId))
+        #expect(grouped.title == "长篇")
+        #expect(grouped.latestSeasonTitle == "长篇 第20季")
+        #expect(groups.first?.id == "album:long-album")
+        #expect(groups.last?.id == "series:standalone")
+    }
+
+    @Test func historyGroupsPreferCompleteAlbumAndTolerateDuplicateSeasonIDs() {
+        let first = Season(seriesId: "same", title: "第一季", index: 1, episodeCount: 10)
+        let duplicate = Season(seriesId: "same", title: "重复条目", index: 9, episodeCount: 10)
+        let second = Season(seriesId: "second", title: "第二季", index: 2, episodeCount: 10)
+        let stale = Album(id: "album", title: "系列", seasons: [first])
+        let complete = Album(id: "album", title: "系列", seasons: [first, duplicate, second])
+        let records = [
+            ProgressRecord(drama: Drama(id: "same", title: "第一季", cover: "", count: 10),
+                           episode: 1, seconds: 5, updatedAt: Date(timeIntervalSince1970: 20)),
+            ProgressRecord(drama: Drama(id: "second", title: "第二季", cover: "", count: 10),
+                           episode: 2, seconds: 5, updatedAt: Date(timeIntervalSince1970: 10)),
+        ]
+
+        let group = HistorySeasonGroup.grouped(records, albums: [stale, complete])[0]
+        #expect(group.album?.seasons.count == 3)
+        #expect(group.latest.drama.id == "second")
+        #expect(group.records.map(\.drama.id) == ["second", "same"])
+    }
+
     @Test func legacyEmptySearchDoesNotEraseExistingSearch() {
         let existing = LibrarySyncSnapshot(
             favorites: [],

@@ -45,7 +45,7 @@ struct PhonePlayerStep {
     let action: () -> Void
 }
 
-private enum PhonePlayerLock {
+enum PhonePlayerLock: Int {
     case unlocked, landscape, all
 
     var title: String {
@@ -100,6 +100,10 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     var previous: PhonePlayerStep?
     var next: PhonePlayerStep?
     var toolsWidth: CGFloat = 396
+    var initialControlsVisible: Bool?
+    var controlsVisibilityChanged: ((Bool) -> Void)?
+    var initialPlayerLock: PhonePlayerLock = .unlocked
+    var playerLockChanged: ((PhonePlayerLock) -> Void)?
     @ViewBuilder var videoOverlay: () -> VideoOverlay
     @ViewBuilder var header: () -> Header
     @ViewBuilder var tools: () -> Tools
@@ -327,16 +331,26 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         }
         .onChange(of: rate) { if !boosting { player.applyPlaybackRate(speed) } }
         .onAppear {
-            if ready { loadedOnce = true }
+            if let initialControlsVisible {
+                visible = initialControlsVisible
+                loadedOnce = true
+            } else if ready { loadedOnce = true }
+            controlsVisibilityChanged?(visible)
+            if initialPlayerLock != .unlocked {
+                PhoneOrientationController.shared.adopt(owner: orientationOwner)
+                playerLock = initialPlayerLock
+            }
+            playerLockChanged?(playerLock)
             player.volume = 1
         }
+        .onChange(of: visible) { controlsVisibilityChanged?(visible) }
+        .onChange(of: playerLock) { playerLockChanged?(playerLock) }
         .onDisappear {
             endBoost()
             cancelAdjustment()
             cancelSeek(restore: false)
             resetZoom()
             PhoneOrientationController.shared.release(owner: orientationOwner)
-            playerLock = .unlocked
             showLockHint = false
         }
     }
@@ -350,7 +364,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             zoomed: videoZoom.isZoomed,
             tap: {
                 let hide = controlsVisible && (ready || contentTransitioning)
-                finishZoomInteraction()
+                dismissTransientHUDsForTap()
                 if hide { visible = false } else { reveal() }
             },
             doubleTap: {
@@ -622,6 +636,18 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         movingVideo = false
         zoomHUDScale = nil
         videoZoom = videoZoom.settled
+    }
+
+    private func dismissTransientHUDsForTap() {
+        finishZoomInteraction()
+        if seekState?.isActive == false {
+            seekToken = UUID()
+            seekState = nil
+        }
+        if adjustment?.isActive == false {
+            adjustmentToken = UUID()
+            adjustment = nil
+        }
     }
 
     private func resetZoom() {

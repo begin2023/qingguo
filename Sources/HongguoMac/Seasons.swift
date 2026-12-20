@@ -71,6 +71,7 @@ struct SeasonMenu: View {
                     try Task.checkCancellation()
                     guard !result.seasons.isEmpty else { throw PlayerError.unavailable }
                     album = result
+                    library.rememberHistoryAlbum(result)
                     Diagnostics.record("seasons.loaded", ["series": seriesID, "count": String(result.seasons.count)])
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -144,6 +145,7 @@ struct FollowedAlbums: View {
                 try Task.checkCancellation()
                 guard !album.seasons.isEmpty, album.libraryID == saved.libraryID else { throw PlayerError.unavailable }
                 latest[saved.libraryID] = album
+                library.rememberHistoryAlbum(album)
                 failed.remove(saved.libraryID)
                 Diagnostics.record("albums.checked", ["series": first.seriesId, "count": String(album.seasons.count)])
             } catch {

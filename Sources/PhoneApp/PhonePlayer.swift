@@ -26,6 +26,10 @@ struct PhonePlayer: View {
     @State private var duration = 0.0
     @State private var buffering = false
     @State private var lastProgress = ContinuousClock.now
+    @State private var controlsVisible = true
+    @State private var waitingForNextSeason = false
+    @State private var interruption = PhonePlaybackInterruption()
+    @State private var isSceneActive = true
 
     private var drama: Drama { session.drama }
     private var library: Library { session.library }
@@ -48,7 +52,7 @@ struct PhonePlayer: View {
         PhonePlayerStage(
             player: player, title: drama.title,
             subtitle: session.current.map { "第 \($0.number) 集" } ?? "",
-            closeLabel: "关闭播放", ready: session.ready, ended: ended,
+            closeLabel: "关闭播放", ready: session.ready, ended: ended && !waitingForNextSeason,
             showsCloseFallback: failure != nil, transitionID: request,
             loadingTitle: session.current == nil ? "正在加载选集" : "正在准备播放",
             downloadProgress: session.download,
@@ -59,7 +63,10 @@ struct PhonePlayer: View {
             },
             next: PhonePlayerStep(label: "下一集", enabled: session.next != nil) {
                 if let episode = session.next { select(episode) }
-            }
+            }, initialControlsVisible: library.autoplayStartFromBeginning == drama.id ? library.autoplayControlsVisible : nil,
+            controlsVisibilityChanged: { controlsVisible = $0 },
+            initialPlayerLock: PhonePlayerLock(rawValue: library.phonePlayerLockRawValue) ?? .unlocked,
+            playerLockChanged: { library.phonePlayerLockRawValue = $0.rawValue }
         ) {
             if session.ready, let episode = session.current {
                 PhoneDanmaku(player: player, seriesID: drama.id, episodeID: episode.id)
@@ -115,10 +122,40 @@ struct PhonePlayer: View {
             }
         }
         .foregroundStyle(.white)
+        .onAppear { isSceneActive = phase == .active }
         .task(id: request) { await play(request) }
-        .onChange(of: phase, initial: true) {
-            session.setActive(phase == .active)
-            if phase != .active { paused = true }
+        .onChange(of: phase) {
+            switch phase {
+            case .active:
+                isSceneActive = true
+                let shouldResume = interruption.sceneChanged(to: .active)
+                session.setActive(true)
+                guard shouldResume, session.ready, failure == nil, !ended,
+                      player.currentItem != nil else { return }
+                player.applyPlaybackRate(speed)
+                player.play()
+                interruption.observePlayback(true, whileActive: true)
+                paused = false
+                lastProgress = .now
+            case .inactive:
+                isSceneActive = false
+                _ = interruption.sceneChanged(to: .inactive)
+            case .background:
+                isSceneActive = false
+                _ = interruption.sceneChanged(to: .background)
+                session.setActive(false)
+                paused = true
+            @unknown default:
+                isSceneActive = false
+                _ = interruption.sceneChanged(to: .background)
+                session.setActive(false)
+                paused = true
+            }
+        }
+        .onReceive(player.publisher(for: \.timeControlStatus).removeDuplicates()) { status in
+            if status == .playing {
+                interruption.observePlayback(true, whileActive: isSceneActive)
+            }
         }
         .onChange(of: quality) {
             select(session.current, pause: session.ready && player.timeControlStatus == .paused)
@@ -142,18 +179,51 @@ struct PhonePlayer: View {
             } else {
                 ended = true
                 paused = true
+                interruption.reset()
+                if autoplay, isSceneActive, session.next == nil { playNextSeason(after: item) }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
             fail(item.error ?? PlayerError.invalidVideo)
         }
-        .onDisappear { session.stop() }
+        .onDisappear {
+            session.stop()
+            interruption.reset()
+            if library.autoplayStartFromBeginning == drama.id {
+                library.autoplayStartFromBeginning = nil
+                library.autoplayControlsVisible = nil
+            }
+            if let selected = library.selected, library.phonePlayerLockContinuation == selected.id {
+                library.phonePlayerLockContinuation = nil
+            } else {
+                library.phonePlayerLockRawValue = 0
+                library.phonePlayerLockContinuation = nil
+            }
+        }
     }
 
     private func icon(_ symbol: String) -> some View {
         Image(systemName: symbol).font(.title3.weight(.semibold))
             .frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+
+    private func playNextSeason(after item: AVPlayerItem) {
+        let attempt = request
+        waitingForNextSeason = true
+        Task {
+            let album = try? await library.client.seasons(drama.id)
+            guard request == attempt, ended, player.currentItem === item else { return }
+            waitingForNextSeason = false
+            if let album { library.rememberHistoryAlbum(album) }
+            guard let album,
+                  let next = album.nextPlayableSeason(after: drama.id),
+                  autoplay, isSceneActive, library.selected?.id == drama.id else { return }
+            library.autoplayStartFromBeginning = next.id
+            library.autoplayControlsVisible = controlsVisible
+            library.phonePlayerLockContinuation = next.id
+            library.selected = next
+        }
     }
 
     private var qualityList: some View {
@@ -200,6 +270,10 @@ struct PhonePlayer: View {
     }
 
     private func select(_ episode: Episode?, pause: Bool = false) {
+        waitingForNextSeason = false
+        interruption.reset()
+        if let episode, episode.id != session.episodes.first(where: \.playable)?.id,
+           library.autoplayStartFromBeginning == drama.id { library.autoplayStartFromBeginning = nil }
         ended = false
         target = episode
         startPaused = pause
@@ -214,6 +288,9 @@ struct PhonePlayer: View {
         buffering = false
         seconds = 0
         duration = 0
+        if !startPaused {
+            interruption.observePlayback(true, whileActive: isSceneActive)
+        }
         player.isMuted = muted
         do {
             if target == nil {
@@ -224,7 +301,10 @@ struct PhonePlayer: View {
             guard request == id, !Task.isCancelled else { return }
             player.isMuted = muted
             player.applyPlaybackRate(speed)
-            if muted && !startPaused && phase == .active { player.play() }
+            if muted && !startPaused && isSceneActive { player.play() }
+            if !startPaused, isSceneActive {
+                interruption.observePlayback(true, whileActive: true)
+            }
             lastProgress = .now
             monitor()
         } catch {
@@ -234,6 +314,7 @@ struct PhonePlayer: View {
 
     private func fail(_ error: Error) {
         session.stop()
+        interruption.reset()
         failure = (error as? PlayerError)?.localizedDescription ?? "播放中断，请检查网络或尝试其他分集"
     }
 
@@ -242,13 +323,14 @@ struct PhonePlayer: View {
             ended = false
             player.seek(to: .zero)
             player.play()
+            interruption.observePlayback(true, whileActive: isSceneActive)
         } else if player.timeControlStatus == .paused {
             let id = request
             let item = player.currentItem
             Task {
                 await sync?.syncNow()
                 guard request == id, session.ready, player.currentItem === item, player.timeControlStatus == .paused,
-                      phase == .active, !seeking else { return }
+                      isSceneActive, !seeking else { return }
                 switch session.resumeTarget() {
                 case .episode(let episode):
                     select(episode)
@@ -256,14 +338,16 @@ struct PhonePlayer: View {
                 case .seek(let position):
                     let time = CMTime(seconds: position, preferredTimescale: 600)
                     guard await player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero),
-                          request == id, player.currentItem === item, phase == .active, !seeking else { return }
+                          request == id, player.currentItem === item, isSceneActive, !seeking else { return }
                 case nil: break
                 }
                 player.play()
+                interruption.observePlayback(true, whileActive: isSceneActive)
                 paused = false
             }
         } else {
             player.pause()
+            interruption.observePlayback(false, whileActive: isSceneActive)
             session.save()
         }
         paused = player.timeControlStatus == .paused

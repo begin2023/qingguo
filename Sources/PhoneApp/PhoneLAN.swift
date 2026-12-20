@@ -444,6 +444,8 @@ private struct LANRemotePlayer: View {
     @State private var conflictSaving = false
     @State private var notice: String?
     @State private var requestToken = UUID()
+    @State private var interruption = PhonePlaybackInterruption()
+    @State private var isSceneActive = true
 
     init(client: LANPhoneClient, videos: [LANRemoteMedia], first: LANRemoteMedia) {
         self.client = client
@@ -541,17 +543,43 @@ private struct LANRemotePlayer: View {
             }
         }
         .foregroundStyle(.white)
+        .onAppear { isSceneActive = phase == .active }
         .task(id: requestToken) { await preparePlayback(requestToken) }
         .onDisappear {
             updatePlayback(false)
             save(completed: ended)
             ready = false
+            interruption.reset()
             player.pause()
             player.replaceCurrentItem(with: nil)
         }
         .onChange(of: phase) {
-            if phase != .active { updatePlayback(false) }
-            if phase != .active && player.timeControlStatus != .paused {
+            switch phase {
+            case .active:
+                isSceneActive = true
+                guard interruption.sceneChanged(to: .active), ready, failed == nil, !ended, !syncBlocked,
+                      player.currentItem?.status == .readyToPlay else { return }
+                player.applyPlaybackRate(PlaybackRate.resolve(rate))
+                player.play()
+                interruption.observePlayback(true, whileActive: true)
+            case .inactive:
+                isSceneActive = false
+                _ = interruption.sceneChanged(to: .inactive)
+                updatePlayback(false)
+                if player.timeControlStatus != .paused {
+                    player.pause()
+                    save()
+                }
+            case .background:
+                isSceneActive = false
+                _ = interruption.sceneChanged(to: .background)
+                updatePlayback(false)
+                player.pause()
+                save()
+            @unknown default:
+                isSceneActive = false
+                _ = interruption.sceneChanged(to: .background)
+                updatePlayback(false)
                 player.pause()
                 save()
             }
@@ -560,12 +588,16 @@ private struct LANRemotePlayer: View {
             tick()
         }
         .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { _ in
+            if player.timeControlStatus == .playing {
+                interruption.observePlayback(true, whileActive: isSceneActive)
+            }
             updatePlayback(player.timeControlStatus == .playing)
         }
         .onReceive(player.publisher(for: \.currentItem?.status).receive(on: RunLoop.main)) { status in
             guard let status, status == player.currentItem?.status else { return }
             if status == .failed {
                 failed = player.currentItem?.error?.localizedDescription ?? "无法播放这个视频。"
+                interruption.reset()
             }
             if status == .readyToPlay { startIfReady() }
         }
@@ -577,6 +609,7 @@ private struct LANRemotePlayer: View {
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
             ended = true
             seconds = duration
+            interruption.reset()
             save(completed: true)
         }
     }
@@ -622,16 +655,20 @@ private struct LANRemotePlayer: View {
         conflictSaving = false
         conflict = nil
         notice = nil
+        interruption.reset()
+        interruption.observePlayback(true, whileActive: isSceneActive)
     }
 
     private func preparePlayback(_ token: UUID) async {
         guard let url = client.streamURL(for: media), let authorization = client.authorizationHeader else {
             failed = "这台 Mac 的连接信息已失效，请返回重新连接。"
+            interruption.reset()
             return
         }
         #if DEBUG
         player.isMuted = ProcessInfo.processInfo.arguments.contains("-GuoguoMuted")
         #endif
+        interruption.observePlayback(true, whileActive: isSceneActive)
         let asset = AVURLAsset(url: url, options: [
             "AVURLAssetHTTPHeaderFieldsKey": ["Authorization": authorization]
         ])
@@ -644,6 +681,7 @@ private struct LANRemotePlayer: View {
         } catch {
             guard requestToken == token, !Task.isCancelled else { return }
             failed = "无法获取最新进度，请检查 Mac 连接后重试。"
+            interruption.reset()
         }
     }
 
@@ -661,7 +699,10 @@ private struct LANRemotePlayer: View {
         }
         player.applyPlaybackRate(PlaybackRate.resolve(rate))
         lastSaved = Date()
-        if phase == .active { player.play() }
+        if isSceneActive {
+            player.play()
+            interruption.observePlayback(true, whileActive: true)
+        }
     }
 
     private func jump(to target: Int) {
@@ -676,8 +717,10 @@ private struct LANRemotePlayer: View {
             ended = false
             player.seek(to: .zero)
             player.play()
+            interruption.observePlayback(true, whileActive: isSceneActive)
         } else if player.timeControlStatus != .paused {
             player.pause()
+            interruption.observePlayback(false, whileActive: isSceneActive)
             save()
         } else if ready, !syncBlocked, let position = playbackPosition {
             let item = player.currentItem
@@ -685,12 +728,13 @@ private struct LANRemotePlayer: View {
             Task {
                 let latest = try? await client.playbackPosition(for: position.mediaID)
                 guard ready, player.currentItem === item, player.timeControlStatus == .paused,
-                      phase == .active, !scrubbing, !syncBlocked, player.currentTime() == pausedAt else { return }
+                      isSceneActive, !scrubbing, !syncBlocked, player.currentTime() == pausedAt else { return }
                 if latest?.serverID == position.serverID, let record = latest?.record,
                    record.revision > (position.record?.revision ?? 0) {
                     useRemote(record)
                 } else {
                     player.play()
+                    interruption.observePlayback(true, whileActive: isSceneActive)
                 }
             }
         }
@@ -708,7 +752,7 @@ private struct LANRemotePlayer: View {
             let target = CMTime(seconds: seconds, preferredTimescale: 600)
             player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
                 Task { @MainActor in
-                    guard finished, item === player.currentItem, phase == .active,
+                    guard finished, item === player.currentItem, isSceneActive,
                           resumeAfterScrub, !scrubbing, !syncBlocked else { return }
                     player.play()
                 }
@@ -719,7 +763,7 @@ private struct LANRemotePlayer: View {
 
     private func updatePlayback(_ playing: Bool) {
         guard let playbackPosition else { return }
-        if playing, ready, phase == .active, failed == nil, !ended {
+        if playing, ready, isSceneActive, failed == nil, !ended {
             if let lastHeartbeat, Date().timeIntervalSince(lastHeartbeat) < 15 { return }
             lastHeartbeat = Date()
             client.reportPlayback(playbackPosition, playing: true)
@@ -765,7 +809,7 @@ private struct LANRemotePlayer: View {
                 notice = nil
                 if record != nil {
                     conflict = nil
-                    if phase == .active && !completed { player.play() }
+                    if isSceneActive && !completed { player.play() }
                 }
             case .failure(.conflict(let current)):
                 panel = nil
@@ -790,7 +834,7 @@ private struct LANRemotePlayer: View {
         seconds = record.seconds
         player.seek(to: CMTime(seconds: record.seconds, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero)
-        if phase == .active && !ended { player.play() }
+        if isSceneActive && !ended { player.play() }
     }
 
     private func clock(_ value: Double) -> String {

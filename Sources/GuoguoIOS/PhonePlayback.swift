@@ -45,6 +45,8 @@ final class PhonePlayback {
 
     private func prepare(_ target: Episode?, quality: Int, diskMB: Int, rate: PlaybackRate, paused: Bool) async throws -> Episode? {
         try Task.checkCancellation()
+        let startFromBeginning = library.autoplayStartFromBeginning == drama.id &&
+            (target == nil || target?.id == episodes.first(where: \.playable)?.id)
         if let target, !target.playable || !episodes.contains(where: { $0.id == target.id }) {
             throw PlayerError.unavailable
         }
@@ -66,7 +68,7 @@ final class PhonePlayback {
                 try check(id)
                 episodes = list
             }
-            guard let episode = target ?? library.resumeEpisode(in: episodes, for: drama) else {
+            guard let episode = target ?? (startFromBeginning ? episodes.first(where: \.playable) : library.resumeEpisode(in: episodes, for: drama)) else {
                 throw PlayerError.unavailable
             }
             current = episode
@@ -107,10 +109,10 @@ final class PhonePlayback {
                 try check(id)
             }
             guard item.status == .readyToPlay else { throw item.error ?? PlayerError.invalidVideo }
-            if target == nil, let latest = library.resumeEpisode(in: episodes, for: drama), latest.id != episode.id {
+            if target == nil, !startFromBeginning, let latest = library.resumeEpisode(in: episodes, for: drama), latest.id != episode.id {
                 return latest
             }
-            if let record = library.progress(drama), record.episode == episode.number,
+            if !startFromBeginning, let record = library.progress(drama), record.episode == episode.number,
                !record.completedEpisodes.contains(episode.number), record.seconds > 1,
                duration <= 0 || record.seconds + 2 < duration {
                 let time = CMTime(seconds: record.seconds, preferredTimescale: 600)
@@ -119,6 +121,7 @@ final class PhonePlayback {
             }
             player.applyPlaybackRate(rate)
             ready = true
+            if startFromBeginning, library.autoplayStartFromBeginning == drama.id { library.autoplayStartFromBeginning = nil }
             if active && !paused { player.play() }
             else { save() }
             return nil

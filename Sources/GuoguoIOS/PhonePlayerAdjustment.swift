@@ -33,6 +33,42 @@ struct PhonePlayerSeek: Equatable, Sendable {
     var delta: Double { target - start }
 }
 
+enum PhonePlaybackScenePhase: Equatable, Sendable {
+    case active
+    case inactive
+    case background
+}
+
+struct PhonePlaybackInterruption: Equatable, Sendable {
+    private var wantsPlayback = false
+    private var resumesAfterInterruption = false
+
+    mutating func observePlayback(_ wantsPlayback: Bool, whileActive: Bool) {
+        guard whileActive else { return }
+        self.wantsPlayback = wantsPlayback
+        if wantsPlayback { resumesAfterInterruption = false }
+    }
+
+    mutating func sceneChanged(to phase: PhonePlaybackScenePhase) -> Bool {
+        switch phase {
+        case .inactive:
+            resumesAfterInterruption = wantsPlayback
+            return false
+        case .background:
+            resumesAfterInterruption = wantsPlayback
+            return false
+        case .active:
+            defer { resumesAfterInterruption = false }
+            return resumesAfterInterruption
+        }
+    }
+
+    mutating func reset() {
+        wantsPlayback = false
+        resumesAfterInterruption = false
+    }
+}
+
 enum PhonePlayerSeekPolicy {
     static let minimumHorizontalTravel: CGFloat = 8
     static let maximumSpan: Double = 300

@@ -180,5 +180,41 @@ struct PhonePlayerAdjustmentTests {
             translation: CGPoint(x: 0, y: 120), isLandscape: false, canSeek: false, zoomed: true
         ) == .moveVideo)
     }
+
+    @Test func playbackResumesAfterSystemInterruptionOrBackground() {
+        var interruption = PhonePlaybackInterruption()
+        interruption.observePlayback(true, whileActive: true)
+        let enteringInactive = interruption.sceneChanged(to: .inactive)
+        let returningActive = interruption.sceneChanged(to: .active)
+        let alreadyActive = interruption.sceneChanged(to: .active)
+        #expect(!enteringInactive)
+        #expect(returningActive)
+        #expect(!alreadyActive)
+
+        interruption.observePlayback(true, whileActive: true)
+        let inactiveBeforeBackground = interruption.sceneChanged(to: .inactive)
+        let enteringBackground = interruption.sceneChanged(to: .background)
+        let returningFromBackground = interruption.sceneChanged(to: .active)
+        #expect(!inactiveBeforeBackground)
+        #expect(!enteringBackground)
+        #expect(returningFromBackground)
+    }
+
+    @Test func manuallyPausedOrUnstartedPlaybackDoesNotAutoResume() {
+        var interruption = PhonePlaybackInterruption()
+        interruption.observePlayback(true, whileActive: true)
+        interruption.observePlayback(false, whileActive: true)
+        let inactiveAfterManualPause = interruption.sceneChanged(to: .inactive)
+        let activeAfterManualPause = interruption.sceneChanged(to: .active)
+        #expect(!inactiveAfterManualPause)
+        #expect(!activeAfterManualPause)
+
+        interruption.reset()
+        interruption.observePlayback(false, whileActive: false)
+        let inactiveAfterIgnoredPause = interruption.sceneChanged(to: .inactive)
+        let activeAfterIgnoredPause = interruption.sceneChanged(to: .active)
+        #expect(!inactiveAfterIgnoredPause)
+        #expect(!activeAfterIgnoredPause)
+    }
 }
 #endif

@@ -4,6 +4,94 @@ import Openhongguo
 
 extension Album {
     var libraryID: String { id.isEmpty ? seasons.first?.seriesId ?? title : id }
+
+    func nextPlayableSeason(after seriesID: String) -> Drama? {
+        let ordered = seasons.enumerated().sorted {
+            $0.element.index == $1.element.index ? $0.offset < $1.offset : $0.element.index < $1.element.index
+        }.map(\.element)
+        guard let index = ordered.firstIndex(where: { $0.seriesId == seriesID }),
+              ordered.indices.contains(index + 1) else { return nil }
+        let season = ordered[index + 1]
+        if ordered[index].index > 0, season.index <= ordered[index].index { return nil }
+        guard !season.seriesId.isEmpty, season.seriesId != seriesID, season.episodeCount > 0 else { return nil }
+        return Drama(id: season.seriesId, title: season.title, cover: season.coverUrl, count: season.episodeCount)
+    }
+}
+
+struct HistorySeasonGroup: Identifiable, Equatable, Sendable {
+    let id: String
+    let album: Album?
+    let records: [ProgressRecord]
+
+    var latest: ProgressRecord { records[0] }
+    var canExpand: Bool { records.count > 1 }
+    var recordIDs: Set<String> { Set(records.map(\.drama.id)) }
+
+    var title: String {
+        guard let album, !album.title.isEmpty else { return latest.drama.title }
+        return album.title
+    }
+
+    var latestSeasonTitle: String {
+        guard let album else { return latest.drama.title }
+        return seasonTitle(for: latest, in: album)
+    }
+
+    func seasonTitle(for record: ProgressRecord) -> String {
+        guard let album else { return record.drama.title }
+        return seasonTitle(for: record, in: album)
+    }
+
+    private func seasonTitle(for record: ProgressRecord, in album: Album) -> String {
+        guard let season = album.seasons.first(where: { $0.seriesId == record.drama.id }) else {
+            return record.drama.title
+        }
+        if !season.title.isEmpty {
+            if season.title == album.title, season.index > 0 { return "第 \(season.index) 季" }
+            return season.title
+        }
+        return season.index > 0 ? "第 \(season.index) 季" : record.drama.title
+    }
+
+    static func grouped(_ history: [ProgressRecord], albums: [Album]) -> [HistorySeasonGroup] {
+        var albumBySeries: [String: Album] = [:]
+        for album in albums {
+            guard album.seasons.count > 1 else { continue }
+            for season in album.seasons where !season.seriesId.isEmpty {
+                if let existing = albumBySeries[season.seriesId],
+                   existing.seasons.count > album.seasons.count {
+                    continue
+                }
+                albumBySeries[season.seriesId] = album
+            }
+        }
+        var groupedRecords: [String: (album: Album?, records: [ProgressRecord])] = [:]
+        for record in history {
+            let album = albumBySeries[record.drama.id]
+            let key = album.map { "album:" + $0.libraryID } ?? "series:" + record.drama.id
+            groupedRecords[key, default: (album, [])].records.append(record)
+        }
+        return groupedRecords.map { key, value in
+            var seasonOrder: [String: Int] = [:]
+            for season in value.album?.seasons ?? [] where seasonOrder[season.seriesId] == nil {
+                seasonOrder[season.seriesId] = season.index
+            }
+            let records = value.records.sorted {
+                let left = seasonOrder[$0.drama.id] ?? 0
+                let right = seasonOrder[$1.drama.id] ?? 0
+                if left != right { return left > right }
+                if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
+                return $0.drama.id < $1.drama.id
+            }
+            return HistorySeasonGroup(id: key, album: value.album, records: records)
+        }
+        .sorted {
+            let left = $0.records.map(\.updatedAt).max() ?? .distantPast
+            let right = $1.records.map(\.updatedAt).max() ?? .distantPast
+            if left != right { return left > right }
+            return $0.id < $1.id
+        }
+    }
 }
 
 struct Drama: Identifiable, Codable, Equatable, Sendable {
@@ -95,9 +183,15 @@ enum Feed: Hashable {
 final class Library {
     let client: OpenhongguoClient
     var selected: Drama?
+    // A one-shot request to start a season from its first episode, ignoring saved progress.
+    var autoplayStartFromBeginning: String?
+    var autoplayControlsVisible: Bool?
+    var phonePlayerLockRawValue = 0
+    var phonePlayerLockContinuation: String?
     var favorites: [Drama] = []
     var history: [ProgressRecord] = []
     private(set) var follows: [Album] = []
+    private(set) var historyAlbums: [Album] = []
     private(set) var searchHistory: [String] = []
     var syncDidChange: (() -> Void)?
 
@@ -114,6 +208,10 @@ final class Library {
                 backup(data, forKey: "followedAlbums")
                 Diagnostics.record("albums.decode.failed", error: error)
             }
+        }
+        if let data = defaults.data(forKey: "historyAlbums") {
+            do { historyAlbums = try JSONDecoder().decode([Album].self, from: data) }
+            catch { Diagnostics.record("history.albums.decode.failed", error: error) }
         }
         if let data = defaults.data(forKey: "favorites") {
             do { favorites = try JSONDecoder().decode([Drama].self, from: data) }
@@ -150,6 +248,7 @@ final class Library {
     func isSaved(_ drama: Drama) -> Bool { favorites.contains { $0.id == drama.id } }
 
     func setFollowed(_ album: Album, enabled: Bool) {
+        absorbHistoryAlbums([album])
         var updated = follows
         if let index = updated.firstIndex(where: { $0.libraryID == album.libraryID }) {
             if enabled { updated[index] = album }
@@ -186,6 +285,48 @@ final class Library {
     }
 
     func progress(_ drama: Drama) -> ProgressRecord? { history.first { $0.drama.id == drama.id } }
+
+    var historyGroups: [HistorySeasonGroup] {
+        HistorySeasonGroup.grouped(history, albums: historyAlbums + follows)
+    }
+
+    func discoverHistoryAlbums() async {
+        var attempted = Set<String>()
+        while !Task.isCancelled {
+            let known = Set((historyAlbums + follows).flatMap { album in
+                album.seasons.map(\.seriesId)
+            })
+            guard let seriesID = history.first(where: {
+                !$0.drama.id.isEmpty && !known.contains($0.drama.id) && !attempted.contains($0.drama.id)
+            })?.drama.id else { return }
+            attempted.insert(seriesID)
+            guard let album = try? await client.seasons(seriesID),
+                  album.seasons.contains(where: { $0.seriesId == seriesID }) else { continue }
+            rememberHistoryAlbum(album)
+        }
+    }
+
+    func rememberHistoryAlbum(_ album: Album) {
+        guard !album.seasons.isEmpty else { return }
+        absorbHistoryAlbums([album])
+    }
+
+    private func absorbHistoryAlbums(_ albums: [Album]) {
+        var updated = historyAlbums
+        var changed = false
+        for album in albums.reversed() where !album.seasons.isEmpty {
+            updated.removeAll { $0.libraryID == album.libraryID }
+            updated.insert(album, at: 0)
+            changed = true
+        }
+        guard changed else { return }
+        historyAlbums = Array(updated.prefix(200))
+        do {
+            defaults.set(try JSONEncoder().encode(historyAlbums), forKey: "historyAlbums")
+        } catch {
+            Diagnostics.record("history.albums.save.failed", error: error)
+        }
+    }
 
     func record(_ drama: Drama, episode: Int, seconds: Double, duration: Double = 0) {
         let resolved = resolvedDrama(drama)
@@ -317,9 +458,11 @@ final class Library {
         return playable.first(where: { $0.number == record.episode }) ?? playable.first
     }
 
-    func clearHistory() -> [ProgressRecord] {
-        let snapshot = history
-        history = []
+    @discardableResult
+    func removeHistory(ids: Set<String>) -> [ProgressRecord] {
+        let snapshot = history.filter { ids.contains($0.drama.id) }
+        guard !snapshot.isEmpty else { return [] }
+        history.removeAll { ids.contains($0.drama.id) }
         saveHistory()
         let now = Date.now
         for record in snapshot {
@@ -330,13 +473,18 @@ final class Library {
         return snapshot
     }
 
+    func clearHistory() -> [ProgressRecord] {
+        removeHistory(ids: Set(history.map(\.drama.id)))
+    }
+
     func restoreHistory(_ snapshot: [ProgressRecord]) {
         var seen = Set(history.map(\.drama.id))
-        let merged = history + snapshot.filter { seen.insert($0.drama.id).inserted }
+        let restored = snapshot.filter { seen.insert($0.drama.id).inserted }
+        let merged = history + restored
         history = Array(merged.prefix(100))
         saveHistory()
         let now = Date.now
-        for record in snapshot {
+        for record in restored {
             upsertSyncEntry(keyPath: \.history, id: record.drama.id, value: record, updatedAt: now)
         }
         persistSyncState()

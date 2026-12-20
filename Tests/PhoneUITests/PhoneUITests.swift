@@ -6,6 +6,8 @@ final class PhoneUITests: XCTestCase {
     @MainActor private func launch(
         localFiles: Bool = false,
         lanSync: Bool = false,
+        historyFixtures: Bool = false,
+        groupedHistory: Bool = false,
         fixturePort: UInt16? = nil,
         reset: Bool = true
     ) -> XCUIApplication {
@@ -17,6 +19,8 @@ final class PhoneUITests: XCTestCase {
         ]
         if reset { arguments.append("-GuoguoUITestReset") }
         if localFiles { arguments.append("-GuoguoUITestLocalFiles") }
+        if historyFixtures { arguments.append("-GuoguoUITestHistory") }
+        if groupedHistory { arguments.append("-GuoguoUITestGroupedHistory") }
         if lanSync { arguments.append("-GuoguoUITestLAN") }
         if let fixturePort { app.launchEnvironment["GUOGUO_LAN_TEST_PORT"] = String(fixturePort) }
         if lanSync, let id = ProcessInfo.processInfo.environment["GUOGUO_LAN_TEST_SERVER_ID"] {
@@ -390,9 +394,93 @@ final class PhoneUITests: XCTestCase {
         app.buttons["清空历史"].tap()
         XCTAssertTrue(app.staticTexts["还没有观看记录"].waitForExistence(timeout: 5))
         capture("history-empty")
-        app.buttons["撤销清空"].tap()
+        app.buttons["撤销删除"].tap()
         XCTAssertTrue(app.buttons["historyRow"].waitForExistence(timeout: 5))
         capture("history-restored")
+    }
+
+    @MainActor func testHistoryDeletionAndUndo() {
+        let app = launch(historyFixtures: true)
+        app.tabBars.buttons["我的"].tap()
+        let rows = app.buttons.matching(identifier: "historyRow")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(rows.count, 3)
+        capture("history-filled")
+
+        rows.element(boundBy: 0).swipeRight()
+        let delete = app.buttons["删除"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        capture("history-swipe")
+        delete.tap()
+        XCTAssertEqual(rows.count, 2)
+        app.buttons["撤销删除"].tap()
+        XCTAssertEqual(rows.count, 3)
+
+        app.buttons["多选"].tap()
+        rows.element(boundBy: 0).tap()
+        rows.element(boundBy: 1).tap()
+        capture("history-multiselect")
+        app.buttons["删除(2)"].tap()
+        XCTAssertEqual(rows.count, 1)
+        app.buttons["撤销删除"].tap()
+        XCTAssertEqual(rows.count, 3)
+        app.buttons["清空"].tap()
+        app.buttons["清空历史"].tap()
+        XCTAssertTrue(app.staticTexts["还没有观看记录"].waitForExistence(timeout: 5))
+        capture("history-empty")
+        app.buttons["撤销删除"].tap()
+        XCTAssertEqual(rows.count, 3)
+    }
+
+    @MainActor func testGroupedHistoryExpandsAndScrolls() {
+        let app = launch(groupedHistory: true)
+        app.tabBars.buttons["我的"].tap()
+        let group = app.buttons["historyGroup"]
+        XCTAssertTrue(group.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: "historyGroup").count, 1)
+        XCTAssertFalse(app.buttons["historyRow"].exists)
+        XCTAssertTrue(app.staticTexts["叠放测试"].exists)
+        XCTAssertTrue(app.staticTexts["最新 叠放测试 第12季 · 看到第 12 集"].exists,
+                      "折叠状态应显示最新一季，而不是最近更新的季")
+        capture("history-group-collapsed")
+
+        group.tap()
+        let scroller = app.scrollViews["historySeasonScroller"]
+        XCTAssertTrue(scroller.waitForExistence(timeout: 5))
+        XCTAssertLessThan(scroller.frame.height, app.frame.height * 0.5,
+                          "展开后的各季记录应限制高度")
+        let latestSeason = app.buttons["historySeasonRow-grouped-history-12"]
+        let earliestSeason = app.buttons["historySeasonRow-grouped-history-1"]
+        XCTAssertTrue(latestSeason.waitForExistence(timeout: 5))
+        capture("history-group-expanded")
+
+        for _ in 0..<6 where !earliestSeason.exists || !earliestSeason.isHittable {
+            scroller.swipeUp()
+        }
+        XCTAssertTrue(earliestSeason.isHittable, "展开区域应能上下滑动查看较早的季")
+        capture("history-group-scrolled")
+
+        earliestSeason.swipeRight()
+        let delete = app.buttons["删除"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(earliestSeason.waitForNonExistence(timeout: 5))
+        group.tap()
+        XCTAssertTrue(scroller.waitForNonExistence(timeout: 5))
+        capture("history-group-recollapsed")
+
+        app.buttons["多选"].tap()
+        let toggle = app.buttons["historyGroupToggle-album:grouped-history-album"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 3))
+        toggle.tap()
+        XCTAssertTrue(scroller.waitForExistence(timeout: 5))
+        let singleSeason = app.buttons["historySeasonRow-grouped-history-11"]
+        XCTAssertTrue(singleSeason.waitForExistence(timeout: 5))
+        singleSeason.tap()
+        XCTAssertTrue(app.buttons["删除(1)"].waitForExistence(timeout: 3),
+                      "多选时应能展开合集并只选择其中一季")
+        capture("history-multiselect-season")
+        app.buttons["取消"].tap()
     }
 
     @MainActor func testRotateAndSelectEpisode() {
@@ -517,10 +605,23 @@ final class PhoneUITests: XCTestCase {
             capture(captureName)
             XCTAssertTrue(hud.waitForNonExistence(timeout: 3))
         }
+        func verifyTapRevealsControls(x: CGFloat, label: String) {
+            drag(x: x, from: 0.68, to: 0.32)
+            XCTAssertTrue(hud.waitForExistence(timeout: 2), "\(label)上滑没有显示")
+            let emptyArea = app.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.3))
+            emptyArea.tap()
+            XCTAssertTrue(hud.waitForNonExistence(timeout: 1), "点屏幕后\(label)浮层没有立即收起")
+            XCTAssertTrue(app.staticTexts["playerElapsed"].waitForExistence(timeout: 1),
+                          "点屏幕后播放控件没有立即显示")
+            XCTAssertTrue(app.buttons["关闭本地播放"].exists)
+            emptyArea.tap()
+            XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 4))
+        }
 
         rotate(app, to: .landscapeLeft)
         XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 6))
         verifySide(x: 0.08, label: "亮度", captureName: "landscape-left-brightness")
+        verifyTapRevealsControls(x: 0.92, label: "音量")
         verifySide(x: 0.92, label: "音量", captureName: "landscape-left-volume")
 
         rotate(app, to: .portrait)
@@ -536,6 +637,33 @@ final class PhoneUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.staticTexts["Sample-01.mp4"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
+    }
+
+    @MainActor func testNotificationCenterKeepsPlaybackRunning() {
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 8))
+
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        sleep(2)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.70))
+            .press(forDuration: 0.05,
+                   thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30)))
+        sleep(1)
+
+        app.activate()
+        sleep(1)
+        if !app.buttons["暂停"].exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.3)).tap()
+        }
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 5),
+                      "通知中心返回后视频不应自动暂停")
     }
 
     @MainActor func testPinchZoomAndSeamlessNextEpisode() throws {

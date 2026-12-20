@@ -90,6 +90,8 @@ struct Browser: View {
     @ViewState private var confirmingHistoryClear = false
     @ViewState private var historyUndo: [ProgressRecord]?
     @ViewState private var historyUndoToken = UUID()
+    @ViewState private var selectingHistory = false
+    @ViewState private var selectedHistory = Set<String>()
     @ViewState private var dropTargeted = false
     @AppStorage("localSort") private var localSort = LocalSortOrder.name.rawValue
     @FocusState private var searching: Bool
@@ -357,7 +359,15 @@ struct Browser: View {
             case .saved, .recent:
                 let saved = section == .saved
                 HStack {
-                    if !saved && confirmingHistoryClear {
+                    if !saved && selectingHistory {
+                        Button("取消") { selectingHistory = false; selectedHistory.removeAll() }.buttonStyle(.appSecondary)
+                        Button("删除已选 (\(selectedHistory.count))") {
+                            rememberHistoryUndo(library.removeHistory(ids: selectedHistory))
+                            selectedHistory.removeAll()
+                            selectingHistory = false
+                        }.disabled(selectedHistory.isEmpty)
+                        Spacer()
+                    } else if !saved && confirmingHistoryClear {
                         Text("确定清空全部观看记录？").font(.system(size: 13, weight: .semibold))
                         Spacer()
                         Button("取消") { confirmingHistoryClear = false }.buttonStyle(.appSecondary)
@@ -372,21 +382,33 @@ struct Browser: View {
                                 if let snapshot = historyUndo { library.restoreHistory(snapshot) }
                                 historyUndo = nil
                             } label: {
-                                Label("撤销清空", systemImage: "arrow.uturn.backward")
+                                Label("撤销删除", systemImage: "arrow.uturn.backward")
                             }.foregroundStyle(Color.coral)
                         }
                         Spacer()
                         if !saved && !library.history.isEmpty {
+                            Button("多选") { selectingHistory = true }.foregroundStyle(.secondary)
                             Button("清空历史") { confirmingHistoryClear = true }.foregroundStyle(.secondary)
                         }
                     }
                 }
-                let dramas = saved ? library.favorites : library.history.map(\.drama)
-                if dramas.isEmpty {
-                    ContentUnavailableView(saved ? "还没有收藏的短剧" : "还没有观看记录", systemImage: saved ? "bookmark" : "clock")
-                        .frame(height: 340)
+                if saved {
+                    if library.favorites.isEmpty {
+                        ContentUnavailableView("还没有收藏的短剧", systemImage: "bookmark").frame(height: 340)
+                    } else {
+                        DramaGrid(items: library.favorites)
+                    }
+                } else if library.history.isEmpty {
+                    ContentUnavailableView("还没有观看记录", systemImage: "clock").frame(height: 340)
                 } else {
-                    DramaGrid(items: dramas, showProgress: !saved)
+                    HistoryBrowser(selecting: selectingHistory, selectedIDs: selectedHistory,
+                                   toggleSelection: { ids in
+                        let allSelected = ids.isSubset(of: selectedHistory)
+                        if allSelected { selectedHistory.subtract(ids) }
+                        else { selectedHistory.formUnion(ids) }
+                    }, removeHistory: { ids in
+                        rememberHistoryUndo(library.removeHistory(ids: ids))
+                    })
                 }
             }
         }
@@ -395,6 +417,11 @@ struct Browser: View {
     private func clearHistory() {
         let snapshot = library.clearHistory()
         confirmingHistoryClear = false
+        rememberHistoryUndo(snapshot)
+    }
+
+    private func rememberHistoryUndo(_ snapshot: [ProgressRecord]) {
+        guard !snapshot.isEmpty else { return }
         historyUndo = snapshot
         let token = UUID()
         historyUndoToken = token

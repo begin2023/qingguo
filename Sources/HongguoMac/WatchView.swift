@@ -144,6 +144,8 @@ struct WatchView: View {
             if autoplay, let next {
                 Diagnostics.record("player.autoplay", attempt: request, ["next": String(next.number)])
                 switchEpisode(to: next, automatically: true)
+            } else if autoplay {
+                playNextSeason(after: item)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { notification in
@@ -186,7 +188,10 @@ struct WatchView: View {
             stop()
             Diagnostics.flush()
         }
-        .onDisappear { stop() }
+        .onDisappear {
+            stop()
+            if library.autoplayStartFromBeginning == drama.id { library.autoplayStartFromBeginning = nil }
+        }
     }
 
     private var header: some View {
@@ -277,11 +282,26 @@ struct WatchView: View {
     }
 
     private func select(_ episode: Episode) {
+        if episode.id != episodes.first(where: \.playable)?.id,
+           library.autoplayStartFromBeginning == drama.id { library.autoplayStartFromBeginning = nil }
         if current?.id == episode.id {
             if failure != nil { reload("retry") }
             return
         }
         switchEpisode(to: episode, automatically: false)
+    }
+
+    private func playNextSeason(after item: AVPlayerItem) {
+        let attempt = request
+        Task {
+            guard let album = try? await library.client.seasons(drama.id),
+                  let next = album.nextPlayableSeason(after: drama.id),
+                  request == attempt, ended, autoplay,
+                  player.currentItem === item, library.selected?.id == drama.id else { return }
+            library.rememberHistoryAlbum(album)
+            library.autoplayStartFromBeginning = next.id
+            library.selected = next
+        }
     }
 
     private func switchEpisode(to episode: Episode, automatically: Bool) {
@@ -309,13 +329,16 @@ struct WatchView: View {
         Diagnostics.record("playback.start", attempt: attempt, ["series": drama.id, "quality": String(quality), "diskMB": String(disk)])
         do {
             let opening = current == nil
+            let startFromBeginning = library.autoplayStartFromBeginning == drama.id &&
+                (opening || current?.id == episodes.first(where: \.playable)?.id)
+            if opening && startFromBeginning { automatic = true }
             if current == nil {
                 let list = try await EpisodeList.all { cursor in
                     try await library.client.listEpisodes(drama.id, options: .init(cursor: cursor))
                 }
                 try check(attempt)
                 episodes = list
-                current = library.resumeEpisode(in: episodes, for: drama)
+                current = startFromBeginning ? episodes.first(where: \.playable) : library.resumeEpisode(in: episodes, for: drama)
                 Diagnostics.record("episodes.loaded", attempt: attempt, ["count": String(episodes.count)])
             }
             guard let current else { throw PlayerError.unavailable }
@@ -367,12 +390,12 @@ struct WatchView: View {
             }
             guard item.status == .readyToPlay else { throw item.error ?? PlayerError.invalidVideo }
             let duration = item.duration.seconds.isFinite ? item.duration.seconds : Double(length)
-            if opening, let latest = library.resumeEpisode(in: episodes, for: drama), latest.id != current.id {
+            if opening, !startFromBeginning, let latest = library.resumeEpisode(in: episodes, for: drama), latest.id != current.id {
                 switchEpisode(to: latest, automatically: false)
                 return
             }
             let record = library.progress(drama)
-            if let record, record.episode == current.number, !record.completedEpisodes.contains(current.number),
+            if !startFromBeginning, let record, record.episode == current.number, !record.completedEpisodes.contains(current.number),
                record.seconds > 1, record.seconds + 2 >= duration {
                 library.markCompleted(drama, episode: current.number, duration: duration)
                 if let next {
@@ -380,7 +403,7 @@ struct WatchView: View {
                     return
                 }
             }
-            if let record, record.episode == current.number, !record.completedEpisodes.contains(current.number),
+            if !startFromBeginning, let record, record.episode == current.number, !record.completedEpisodes.contains(current.number),
                record.seconds > 1, record.seconds + 2 < duration {
                 stage = "resume"
                 let completed = await player.seek(to: CMTime(seconds: record.seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -388,6 +411,7 @@ struct WatchView: View {
                 Diagnostics.record("player.resume", attempt: attempt, ["seconds": String(record.seconds), "completed": String(completed)])
             }
             ready = true
+            if startFromBeginning, library.autoplayStartFromBeginning == drama.id { library.autoplayStartFromBeginning = nil }
             lastProgress = .now
             lastPosition = player.currentTime().seconds
             player.applyPlaybackRate(PlaybackRate.resolve(playbackRate))

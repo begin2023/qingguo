@@ -1,10 +1,14 @@
 import SwiftUI
 import Openhongguo
+import UIKit
 
 struct PhoneLibrary: View {
     @Environment(Library.self) private var library
     @State private var clear = false
     @State private var undo: [ProgressRecord] = []
+    @State private var selectingHistory = false
+    @State private var selectedHistory = Set<String>()
+    @State private var expandedHistory = Set<String>()
 
     var body: some View {
         NavigationStack {
@@ -36,22 +40,8 @@ struct PhoneLibrary: View {
                     } label: { Label("播放设置", systemImage: "gearshape.fill") }
                 }
                 Section {
-                    ForEach(library.history, id: \.drama.id) { record in
-                        Button {
-                            library.selected = record.drama
-                        } label: {
-                            HStack(spacing: 14) {
-                                PhoneHistoryCover(drama: record.drama)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(record.drama.title).font(.headline).lineLimit(2)
-                                    Text("看到第 \(record.episode) 集").font(.subheadline).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(Color.coral)
-                            }.contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("historyRow")
+                    ForEach(library.historyGroups) { group in
+                        historyGroup(group)
                     }
                     if library.history.isEmpty {
                         ContentUnavailableView("还没有观看记录", systemImage: "clock.arrow.circlepath")
@@ -60,10 +50,21 @@ struct PhoneLibrary: View {
                     HStack {
                         Text("观看历史")
                         Spacer()
-                        if !undo.isEmpty {
-                            Button("撤销清空") { library.restoreHistory(undo); undo = [] }
-                        } else if !library.history.isEmpty {
-                            Button("清空") { clear = true }
+                        if selectingHistory {
+                            Button("取消") { selectingHistory = false; selectedHistory.removeAll() }
+                            Button("删除(\(selectedHistory.count))", role: .destructive) {
+                                undo = library.removeHistory(ids: selectedHistory)
+                                selectedHistory.removeAll()
+                                selectingHistory = false
+                            }.disabled(selectedHistory.isEmpty)
+                        } else {
+                            if !undo.isEmpty {
+                                Button("撤销删除") { library.restoreHistory(undo); undo = [] }
+                            }
+                            if !library.history.isEmpty {
+                                Button("多选") { selectingHistory = true }
+                                Button("清空") { clear = true }
+                            }
                         }
                     }
                 }
@@ -81,8 +82,145 @@ struct PhoneLibrary: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .confirmationDialog("确定清空全部观看记录？", isPresented: $clear, titleVisibility: .visible) {
-                Button("清空历史", role: .destructive) { undo = library.clearHistory() }
+                Button("清空历史", role: .destructive) {
+                    undo = library.clearHistory()
+                    expandedHistory.removeAll()
+                    selectedHistory.removeAll()
+                }
             }
+            .task(id: library.history.map(\.drama.id).joined(separator: "|")) {
+                await library.discoverHistoryAlbums()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func historyGroup(_ group: HistorySeasonGroup) -> some View {
+        let expanded = expandedHistory.contains(group.id)
+        let allSelected = group.recordIDs.isSubset(of: selectedHistory)
+        let someSelected = !group.recordIDs.isDisjoint(with: selectedHistory)
+        VStack(spacing: 0) {
+            PhoneHistorySwipeRow(enabled: !selectingHistory) {
+                undo = library.removeHistory(ids: group.recordIDs)
+                expandedHistory.remove(group.id)
+            } content: {
+                let toggleExpanded = {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        if expanded { expandedHistory.remove(group.id) }
+                        else { expandedHistory.insert(group.id) }
+                    }
+                }
+                let activate = {
+                    if selectingHistory {
+                        if allSelected { selectedHistory.subtract(group.recordIDs) }
+                        else { selectedHistory.formUnion(group.recordIDs) }
+                    } else if group.canExpand {
+                        toggleExpanded()
+                    } else {
+                        library.selected = group.latest.drama
+                    }
+                }
+                HStack(spacing: 0) {
+                    HStack(spacing: 14) {
+                        if selectingHistory {
+                            Image(systemName: allSelected ? "checkmark.circle.fill"
+                                  : someSelected ? "minus.circle.fill" : "circle")
+                                .foregroundStyle(someSelected ? Color.coral : .secondary)
+                        }
+                        PhoneHistoryCover(drama: group.latest.drama)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(group.title).font(.headline).lineLimit(2)
+                            if group.canExpand {
+                                Text("最新 \(group.latestSeasonTitle) · 看到第 \(group.latest.episode) 集")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .lineLimit(1).minimumScaleFactor(0.84)
+                                Text("已记录 \(group.records.count) 季")
+                                    .font(.caption).foregroundStyle(.tertiary)
+                            } else {
+                                Text("看到第 \(group.latest.episode) 集")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 6)
+                        if !group.canExpand {
+                            Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(Color.coral)
+                        }
+                    }
+                    .padding(.trailing, group.canExpand ? 4 : 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: activate)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { activate() }
+                    .accessibilityIdentifier(group.canExpand ? "historyGroup" : "historyRow")
+                    if group.canExpand {
+                        Button(action: toggleExpanded) {
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 40, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(expanded ? "收起各季记录" : "展开各季记录")
+                        .accessibilityIdentifier("historyGroupToggle-\(group.id)")
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+            if expanded, group.canExpand {
+                Divider().padding(.leading, selectingHistory ? 70 : 64)
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(group.records, id: \.drama.id) { record in
+                            historySeason(group: group, record: record)
+                        }
+                    }
+                }
+                .frame(height: min(CGFloat(group.records.count) * 64, 256))
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("historySeasonScroller")
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    private func historySeason(group: HistorySeasonGroup, record: ProgressRecord) -> some View {
+        let selected = selectedHistory.contains(record.drama.id)
+        return PhoneHistorySwipeRow(enabled: !selectingHistory) {
+            undo = library.removeHistory(ids: [record.drama.id])
+        } content: {
+            let activate = {
+                if selectingHistory {
+                    if selected { selectedHistory.remove(record.drama.id) }
+                    else { selectedHistory.insert(record.drama.id) }
+                } else {
+                    library.selected = record.drama
+                }
+            }
+            HStack(spacing: 11) {
+                if selectingHistory {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? Color.coral : .secondary)
+                }
+                PhoneHistoryCover(drama: record.drama, width: 38, height: 52)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(group.seasonTitle(for: record)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text("看到第 \(record.episode) 集").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "play.circle.fill").font(.title3).foregroundStyle(Color.coral)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 12)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: activate)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { activate() }
+            .accessibilityIdentifier("historySeasonRow-\(record.drama.id)")
         }
     }
 
@@ -96,6 +234,8 @@ struct PhoneLibrary: View {
 
 private struct PhoneHistoryCover: View {
     let drama: Drama
+    var width: CGFloat = 50
+    var height: CGFloat = 68
     @Environment(Library.self) private var library
     @State private var replacement: String?
 
@@ -117,8 +257,130 @@ private struct PhoneHistoryCover: View {
                 }
             }
         }
-        .frame(width: 50, height: 68)
+        .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 7))
+    }
+}
+
+private struct PhoneHistorySwipeRow<Content: View>: View {
+    let enabled: Bool
+    let delete: () -> Void
+    let content: Content
+
+    @State private var revealed = false
+    @State private var offset: CGFloat = 0
+    private let actionWidth: CGFloat = 82
+
+    init(enabled: Bool, delete: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+        self.enabled = enabled
+        self.delete = delete
+        self.content = content()
+    }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemGroupedBackground))
+                .offset(x: offset)
+                .overlay {
+                    if revealed {
+                        Color.clear.contentShape(Rectangle()).onTapGesture { close() }
+                    }
+                }
+            if enabled, offset > 0 {
+                Button {
+                    close()
+                    delete()
+                } label: {
+                    Label("删除", systemImage: "trash")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: actionWidth)
+                        .frame(maxHeight: .infinity)
+                        .background(Color.red)
+                }
+                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+                .zIndex(1)
+            }
+        }
+        .clipped()
+        .gesture(HorizontalSwipeGesture(
+            changed: { translation in
+                guard enabled else { return }
+                let start = revealed ? actionWidth : 0
+                offset = min(actionWidth, max(0, start + translation))
+            },
+            ended: { translation in
+                guard enabled else { return }
+                let start = revealed ? actionWidth : 0
+                revealed = start + translation > actionWidth * 0.45
+                snap()
+            },
+            cancelled: snap
+        ))
+        .onChange(of: enabled) {
+            if !enabled { close() }
+        }
+        .accessibilityAction(named: "删除") {
+            if enabled { delete() }
+        }
+    }
+
+    private func snap() {
+        withAnimation(.snappy(duration: 0.2)) {
+            offset = revealed ? actionWidth : 0
+        }
+    }
+
+    private func close() {
+        revealed = false
+        withAnimation(.snappy(duration: 0.2)) { offset = 0 }
+    }
+}
+
+private struct HorizontalSwipeGesture: UIGestureRecognizerRepresentable {
+    let changed: (CGFloat) -> Void
+    let ended: (CGFloat) -> Void
+    let cancelled: () -> Void
+
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else {
+                return false
+            }
+            let velocity = pan.velocity(in: view)
+            return abs(velocity.x) > abs(velocity.y) * 1.2
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.delegate = context.coordinator
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.cancelsTouchesInView = true
+        recognizer.delaysTouchesBegan = true
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let translation = recognizer.translation(in: recognizer.view).x
+        switch recognizer.state {
+        case .began, .changed: changed(translation)
+        case .ended: ended(translation)
+        case .cancelled, .failed: cancelled()
+        default: break
+        }
     }
 }
 
@@ -172,6 +434,7 @@ struct PhoneSeasons: View {
             let result = try? await library.client.seasons(seriesID)
             guard !Task.isCancelled else { return }
             album = result ?? library.follows.first { $0.seasons.contains { $0.seriesId == seriesID } }
+            if let result { library.rememberHistoryAlbum(result) }
             failed = album?.seasons.isEmpty ?? true
             loading = false
         }

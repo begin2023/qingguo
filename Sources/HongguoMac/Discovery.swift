@@ -202,13 +202,27 @@ struct DramaGrid: View {
     @Environment(Library.self) private var library
     let items: [Drama]
     var showProgress = false
+    var selecting = false
+    var selectedIDs: Set<String> = []
+    var toggleSelection: ((String) -> Void)? = nil
+    var removeHistory: ((String) -> Void)? = nil
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 210), spacing: 18)], spacing: 24) {
             ForEach(items) { drama in
-                Button { library.selected = drama } label: {
+                Button {
+                    if selecting { toggleSelection?(drama.id) }
+                    else { library.selected = drama }
+                } label: {
                     VStack(alignment: .leading, spacing: 9) {
                         DramaPoster(drama: drama, badge: drama.count > 0 ? "\(drama.count) 集" : "")
+                            .overlay(alignment: .topTrailing) {
+                                if selecting {
+                                    Image(systemName: selectedIDs.contains(drama.id) ? "checkmark.circle.fill" : "circle")
+                                        .font(.title2).foregroundStyle(selectedIDs.contains(drama.id) ? Color.coral : .white)
+                                        .padding(8).shadow(radius: 3)
+                                }
+                            }
                         Text(drama.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                         if showProgress, let record = library.progress(drama) {
                             Text("看到第 \(record.episode) 集").foregroundStyle(.secondary)
@@ -220,7 +234,157 @@ struct DramaGrid: View {
                 .help(drama.title)
                 .contextMenu {
                     Button(library.isSaved(drama) ? "取消收藏" : "收藏短剧") { library.toggle(drama) }
+                    if showProgress {
+                        Button("删除观看记录", role: .destructive) { removeHistory?(drama.id) }
+                    }
                 }
+            }
+        }
+    }
+}
+
+struct HistoryBrowser: View {
+    @Environment(Library.self) private var library
+    let selecting: Bool
+    let selectedIDs: Set<String>
+    let toggleSelection: (Set<String>) -> Void
+    let removeHistory: (Set<String>) -> Void
+
+    var body: some View {
+        LazyVStack(spacing: 12) {
+            ForEach(library.historyGroups) { group in
+                HistoryGroupCard(group: group, selecting: selecting, selectedIDs: selectedIDs,
+                                 toggleSelection: toggleSelection, removeHistory: removeHistory)
+            }
+        }
+        .task(id: library.history.map(\.drama.id).joined(separator: "|")) {
+            await library.discoverHistoryAlbums()
+        }
+    }
+}
+
+private struct HistoryGroupCard: View {
+    let group: HistorySeasonGroup
+    let selecting: Bool
+    let selectedIDs: Set<String>
+    let toggleSelection: (Set<String>) -> Void
+    let removeHistory: (Set<String>) -> Void
+    @Environment(Library.self) private var library
+    @ViewState private var expanded = false
+
+    var body: some View {
+        let allSelected = group.recordIDs.isSubset(of: selectedIDs)
+        let someSelected = !group.recordIDs.isDisjoint(with: selectedIDs)
+        VStack(spacing: 12) {
+            HStack(spacing: 0) {
+                Button {
+                    if selecting {
+                        toggleSelection(group.recordIDs)
+                    } else if group.canExpand {
+                        withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                    } else {
+                        library.selected = group.latest.drama
+                    }
+                } label: {
+                    HStack(spacing: 16) {
+                        if selecting {
+                            Image(systemName: allSelected ? "checkmark.circle.fill"
+                                  : someSelected ? "minus.circle.fill" : "circle")
+                                .font(.title2).foregroundStyle(someSelected ? Color.coral : .secondary)
+                        }
+                        Cover(drama: group.latest.drama)
+                            .frame(width: 72, height: 96)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(group.title).font(.system(size: 17, weight: .bold)).lineLimit(2)
+                            if group.canExpand {
+                                Text("最新 \(group.latestSeasonTitle) · 看到第 \(group.latest.episode) 集")
+                                    .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                                Text("已记录 \(group.records.count) 季").font(.caption).foregroundStyle(.tertiary)
+                            } else {
+                                Text("看到第 \(group.latest.episode) 集")
+                                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 12)
+                        if !group.canExpand {
+                            Image(systemName: "play.circle.fill").font(.title).foregroundStyle(Color.coral)
+                        }
+                    }
+                    .padding(14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(HoverStyle())
+                .help(group.canExpand ? (expanded ? "收起各季观看记录" : "展开各季观看记录") : "继续播放" + group.latest.drama.title)
+                if group.canExpand {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+                    } label: {
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.headline).foregroundStyle(.secondary)
+                            .frame(width: 44, height: 96)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(HoverStyle())
+                    .help(expanded ? "收起各季观看记录" : "展开各季观看记录")
+                    .accessibilityLabel(expanded ? "收起各季记录" : "展开各季记录")
+                }
+            }
+            .contextMenu {
+                Button("删除本系列观看记录", role: .destructive) {
+                    removeHistory(group.recordIDs)
+                }
+            }
+            if expanded, group.canExpand {
+                Divider().padding(.horizontal, 14)
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(group.records, id: \.drama.id) { record in
+                            seasonRow(record)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+                .frame(height: min(CGFloat(group.records.count) * 58, 232))
+                .padding(.bottom, 12)
+            }
+        }
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 15))
+        .overlay {
+            RoundedRectangle(cornerRadius: 15).strokeBorder(.primary.opacity(0.06), lineWidth: 1)
+        }
+    }
+
+    private func seasonRow(_ record: ProgressRecord) -> some View {
+        let selected = selectedIDs.contains(record.drama.id)
+        return Button {
+            if selecting { toggleSelection([record.drama.id]) }
+            else { library.selected = record.drama }
+        } label: {
+            HStack(spacing: 11) {
+                if selecting {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3).foregroundStyle(selected ? Color.coral : .secondary)
+                }
+                Cover(drama: record.drama)
+                    .frame(width: 36, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(group.seasonTitle(for: record)).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text("看到第 \(record.episode) 集").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "play.circle.fill").font(.title3).foregroundStyle(Color.coral)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 52)
+            .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HoverStyle())
+        .contextMenu {
+            Button("删除这条观看记录", role: .destructive) {
+                removeHistory([record.drama.id])
             }
         }
     }

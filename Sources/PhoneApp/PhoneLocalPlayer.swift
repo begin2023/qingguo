@@ -15,6 +15,8 @@ struct PhoneLocalPlayer: View {
     @State private var duration = 0.0
     @State private var seeking = false
     @State private var ended = false
+    @State private var interruption = PhonePlaybackInterruption()
+    @State private var isSceneActive = true
     @AppStorage("autoplay", store: PhoneTestEnvironment.store) private var autoplay = true
     @AppStorage("playbackRate", store: PhoneTestEnvironment.store) private var rate = PlaybackRate.normal.rawValue
     @Environment(\.scenePhase) private var scenePhase
@@ -98,16 +100,40 @@ struct PhoneLocalPlayer: View {
             }
         }
         .foregroundStyle(.white)
-        .onAppear { load() }
+        .onAppear {
+            isSceneActive = scenePhase == .active
+            load()
+        }
         .onDisappear {
             save()
             player.pause()
             player.replaceCurrentItem(with: nil)
             library.current = nil
+            interruption.reset()
         }
         .onChange(of: scenePhase) {
-            if scenePhase != .active { save() }
-            if scenePhase == .background { player.pause() }
+            switch scenePhase {
+            case .active:
+                isSceneActive = true
+                guard interruption.sceneChanged(to: .active), ready, !failed, !ended,
+                      player.currentItem?.status == .readyToPlay else { return }
+                player.applyPlaybackRate(PlaybackRate.resolve(rate))
+                player.play()
+                interruption.observePlayback(true, whileActive: true)
+            case .inactive:
+                isSceneActive = false
+                _ = interruption.sceneChanged(to: .inactive)
+                save()
+            case .background:
+                isSceneActive = false
+                _ = interruption.sceneChanged(to: .background)
+                save()
+                player.pause()
+            @unknown default:
+                isSceneActive = false
+                _ = interruption.sceneChanged(to: .background)
+                player.pause()
+            }
         }
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
             guard ready, !seeking, let item = player.currentItem else { return }
@@ -120,7 +146,10 @@ struct PhoneLocalPlayer: View {
         }
         .onReceive(player.publisher(for: \.currentItem?.status).receive(on: RunLoop.main)) { _ in
             guard let item = player.currentItem else { return }
-            if item.status == .failed { failed = true }
+            if item.status == .failed {
+                failed = true
+                interruption.reset()
+            }
             if item.status == .readyToPlay, !ready, !failed {
                 ready = true
                 if let seconds = library.resumePosition(for: video.url, duration: item.duration.seconds) {
@@ -128,18 +157,28 @@ struct PhoneLocalPlayer: View {
                                 toleranceBefore: .zero, toleranceAfter: .zero)
                 }
                 player.applyPlaybackRate(PlaybackRate.resolve(rate))
-                if scenePhase == .active { player.play() }
+                if isSceneActive {
+                    player.play()
+                    interruption.observePlayback(true, whileActive: true)
+                }
+            }
+        }
+        .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { status in
+            if status == .playing {
+                interruption.observePlayback(true, whileActive: isSceneActive)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
             save()
             failed = true
+            interruption.reset()
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
             save(completed: true)
-            if autoplay, scenePhase == .active, index + 1 < videos.count {
+            interruption.reset()
+            if autoplay, isSceneActive, index + 1 < videos.count {
                 index += 1
                 load()
             } else {
@@ -153,10 +192,13 @@ struct PhoneLocalPlayer: View {
             ended = false
             player.seek(to: .zero)
             player.play()
+            interruption.observePlayback(true, whileActive: isSceneActive)
         } else if player.timeControlStatus == .paused {
             player.play()
+            interruption.observePlayback(true, whileActive: isSceneActive)
         } else {
             player.pause()
+            interruption.observePlayback(false, whileActive: isSceneActive)
             save()
         }
     }
@@ -177,6 +219,8 @@ struct PhoneLocalPlayer: View {
         ended = false
         ready = false
         failed = false
+        interruption.reset()
+        interruption.observePlayback(true, whileActive: isSceneActive)
         library.current = library.files.firstIndex { $0.id == video.id }
         player.pause()
         #if DEBUG

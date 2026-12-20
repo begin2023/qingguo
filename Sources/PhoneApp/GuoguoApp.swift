@@ -22,6 +22,29 @@ enum PhoneTestEnvironment {
         if ProcessInfo.processInfo.arguments.contains("-GuoguoUITestReset") {
             defaults.removePersistentDomain(forName: suite)
         }
+        if ProcessInfo.processInfo.arguments.contains("-GuoguoUITestHistory") {
+            let records = (1...3).map { number in
+                ProgressRecord(drama: Drama(id: "history-fixture-\(number)", title: "历史测试 \(number)", cover: "", count: 3), episode: number, seconds: 10)
+            }
+            defaults.set(try? JSONEncoder().encode(records), forKey: "history")
+        }
+        if ProcessInfo.processInfo.arguments.contains("-GuoguoUITestGroupedHistory") {
+            let seasons = (1...12).map { number in
+                Season(seriesId: "grouped-history-\(number)", title: "叠放测试 第\(number)季",
+                       index: number, episodeCount: 20)
+            }
+            let album = Album(id: "grouped-history-album", title: "叠放测试", seasons: seasons)
+            let records = seasons.map { season in
+                ProgressRecord(
+                    drama: Drama(id: season.seriesId, title: season.title, cover: "", count: season.episodeCount),
+                    episode: season.index,
+                    seconds: 10,
+                    updatedAt: Date(timeIntervalSince1970: Double(100 - season.index))
+                )
+            }
+            defaults.set(try? JSONEncoder().encode(records), forKey: "history")
+            defaults.set(try? JSONEncoder().encode([album]), forKey: "historyAlbums")
+        }
         if let appearance = testAppearance {
             defaults.set(appearance.rawValue, forKey: "appearance")
         }
@@ -73,6 +96,10 @@ final class PhoneOrientationController {
 
     func lock(owner: UUID) {
         guard self.owner == nil || self.owner == owner else { return }
+        adopt(owner: owner)
+    }
+
+    func adopt(owner: UUID) {
         self.owner = owner
         refreshSupportedOrientations()
         requestGeometryUpdate(.landscape)
