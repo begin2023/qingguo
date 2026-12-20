@@ -278,7 +278,7 @@ private struct PhoneHistorySwipeRow<Content: View>: View {
     }
 
     var body: some View {
-        ZStack(alignment: .leading) {
+        ZStack(alignment: .trailing) {
             content
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.secondarySystemGroupedBackground))
@@ -288,7 +288,7 @@ private struct PhoneHistorySwipeRow<Content: View>: View {
                         Color.clear.contentShape(Rectangle()).onTapGesture { close() }
                     }
                 }
-            if enabled, offset > 0 {
+            if enabled, offset < 0 {
                 Button {
                     close()
                     delete()
@@ -309,13 +309,13 @@ private struct PhoneHistorySwipeRow<Content: View>: View {
         .gesture(HorizontalSwipeGesture(
             changed: { translation in
                 guard enabled else { return }
-                let start = revealed ? actionWidth : 0
-                offset = min(actionWidth, max(0, start + translation))
+                let start = revealed ? -actionWidth : 0
+                offset = max(-actionWidth, min(0, start + translation))
             },
             ended: { translation in
                 guard enabled else { return }
-                let start = revealed ? actionWidth : 0
-                revealed = start + translation > actionWidth * 0.45
+                let start = revealed ? -actionWidth : 0
+                revealed = start + translation < -actionWidth * 0.45
                 snap()
             },
             cancelled: snap
@@ -330,7 +330,7 @@ private struct PhoneHistorySwipeRow<Content: View>: View {
 
     private func snap() {
         withAnimation(.snappy(duration: 0.2)) {
-            offset = revealed ? actionWidth : 0
+            offset = revealed ? -actionWidth : 0
         }
     }
 

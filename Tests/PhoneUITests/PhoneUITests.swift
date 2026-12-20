@@ -407,7 +407,7 @@ final class PhoneUITests: XCTestCase {
         XCTAssertEqual(rows.count, 3)
         capture("history-filled")
 
-        rows.element(boundBy: 0).swipeRight()
+        rows.element(boundBy: 0).swipeLeft()
         let delete = app.buttons["删除"]
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         capture("history-swipe")
@@ -460,7 +460,7 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(earliestSeason.isHittable, "展开区域应能上下滑动查看较早的季")
         capture("history-group-scrolled")
 
-        earliestSeason.swipeRight()
+        earliestSeason.swipeLeft()
         let delete = app.buttons["删除"]
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         delete.tap()
