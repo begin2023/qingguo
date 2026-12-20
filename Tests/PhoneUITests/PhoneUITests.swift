@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import XCTest
 
 final class PhoneUITests: XCTestCase {
@@ -60,22 +61,19 @@ final class PhoneUITests: XCTestCase {
         _ app: XCUIApplication,
         captureName: String
     ) {
+        defer { XCUIDevice.shared.orientation = .portrait }
         let lock = app.buttons["playerOrientationLock"]
         XCTAssertTrue(lock.waitForExistence(timeout: 5), "横屏播放器没有锁定按钮")
         XCTAssertEqual(lock.value as? String, "未锁定")
         lock.tap()
-        XCTAssertEqual(lock.value as? String, "已锁定")
+        XCTAssertEqual(lock.value as? String, "仅限横屏")
         capture(captureName)
-        defer {
-            if app.buttons["playerOrientationLock"].exists,
-               app.buttons["playerOrientationLock"].value as? String == "已锁定" {
-                app.buttons["playerOrientationLock"].tap()
-            }
-            XCUIDevice.shared.orientation = .portrait
-        }
         XCUIDevice.shared.orientation = .portrait
         Thread.sleep(forTimeInterval: 1.2)
         XCTAssertTrue(app.frame.width > app.frame.height, "锁定后设备转回竖屏了")
+        lock.tap()
+        XCTAssertEqual(lock.value as? String, "操作锁定")
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
         lock.tap()
         let deadline = Date().addingTimeInterval(5)
         while app.frame.width > app.frame.height, Date() < deadline {
@@ -417,9 +415,9 @@ final class PhoneUITests: XCTestCase {
         second.tap()
         XCTAssertTrue(second.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["关闭播放"].exists, "从选集面板切集后控制栏消失")
-        XCTAssertTrue(app.staticTexts["第 2 集"].waitForExistence(timeout: 10))
         XCTAssertTrue(pause.waitForExistence(timeout: 55))
         pause.tap()
+        XCTAssertTrue(app.staticTexts["第 2 集"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["playerBattery"].exists)
         XCTAssertGreaterThan(app.buttons["播放速度"].frame.midX, app.frame.midX)
         capture("second-episode")
@@ -428,7 +426,22 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(app.buttons["最高"].isHittable)
         capture("landscape-quality")
         app.buttons["完成"].tap()
-        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+        let play = app.buttons["播放"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertEqual(play.frame.midX, app.frame.midX, accuracy: 2)
+        let blank = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.4))
+        blank.tap()
+        XCTAssertTrue(play.waitForNonExistence(timeout: 3))
+        app.pinch(withScale: 1.8, velocity: 1)
+        XCTAssertTrue(app.descendants(matching: .any)["playerZoom"].waitForExistence(timeout: 2))
+        blank.tap()
+        let reset = app.buttons["还原画面"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["playerOrientationLock"].isHittable)
+        capture("online-zoomed-controls")
+        reset.tap()
+        XCTAssertTrue(reset.waitForNonExistence(timeout: 3))
+        verifyOrientationLock(app, captureName: "online-horizontal-lock")
     }
 
     @MainActor func testHoldToBoostAndLandscapeQueue() throws {
@@ -550,6 +563,10 @@ final class PhoneUITests: XCTestCase {
         XCTAssertGreaterThan(try zoomValue(), 1.5)
         capture("portrait-pinch-zoom")
         XCTAssertTrue(zoomHUD.waitForNonExistence(timeout: 3))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.45))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.14, dy: 0.45)))
+        XCTAssertFalse(app.descendants(matching: .any)["playerSeek"].exists)
+        capture("portrait-pan")
 
         app.pinch(withScale: 0.25, velocity: -1.0)
         XCTAssertTrue(zoomHUD.waitForExistence(timeout: 2), "双指捏合没有显示缩放提示")
@@ -582,6 +599,133 @@ final class PhoneUITests: XCTestCase {
                        "双指缩放误触了亮度或音量调节")
         capture("landscape-pinch-zoom")
         XCTAssertTrue(zoomHUD.waitForNonExistence(timeout: 3))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.45)).tap()
+        let reset = app.buttons["还原画面"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 3))
+        capture("landscape-reset-control")
+        reset.tap()
+        XCTAssertTrue(reset.waitForNonExistence(timeout: 2))
+        capture("landscape-reset-done")
+    }
+
+    @MainActor func testZoomedPanAndGestureRecovery() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 4))
+        rotate(app, to: .landscapeLeft)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.38)).tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 4))
+
+        let zoom = app.descendants(matching: .any)["playerZoom"]
+        let seek = app.descendants(matching: .any)["playerSeek"]
+        let adjustment = app.descendants(matching: .any)["playerAdjustment"]
+        func drag(_ x: CGFloat, _ y: CGFloat, to endX: CGFloat, _ endY: CGFloat) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: endX, dy: endY))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        func pausedFrame(_ name: String) -> Data {
+            XCTAssertFalse(seek.exists, "平移误触了进度调节")
+            XCTAssertFalse(adjustment.exists, "平移误触了亮度或音量调节")
+            XCTAssertFalse(row.exists && row.isHittable, "平移误退出了播放器")
+            let screen = XCUIScreen.main.screenshot()
+            let attachment = XCTAttachment(screenshot: screen)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            return UIGraphicsImageRenderer(size: CGSize(width: 80, height: 40)).pngData { _ in
+                screen.image.draw(in: CGRect(x: -10, y: -5, width: 100, height: 50))
+            }
+        }
+
+        app.pinch(withScale: 2, velocity: 1)
+        XCTAssertTrue(zoom.waitForExistence(timeout: 2))
+        XCTAssertTrue(zoom.waitForNonExistence(timeout: 3))
+        let initial = pausedFrame("zoom-pan-start")
+        drag(0.68, 0.45, to: 0.34, 0.45)
+        let left = pausedFrame("zoom-pan-left")
+        XCTAssertNotEqual(initial, left, "横向拖动没有移动画面")
+        drag(0.015, 0.45, to: 0.48, 0.45)
+        XCTAssertNotEqual(left, pausedFrame("zoom-pan-edge"), "从左边缘拖动没有移动画面")
+        drag(0.18, 0.68, to: 0.18, 0.32)
+        let up = pausedFrame("zoom-pan-up")
+        drag(0.82, 0.32, to: 0.82, 0.68)
+        XCTAssertNotEqual(up, pausedFrame("zoom-pan-down"), "上下拖动没有移动画面")
+
+        app.pinch(withScale: 0.25, velocity: -1)
+        XCTAssertTrue(zoom.waitForExistence(timeout: 2))
+        XCTAssertEqual(zoom.value as? String, "1.0×")
+        XCTAssertTrue(zoom.waitForNonExistence(timeout: 3))
+        drag(0.18, 0.68, to: 0.18, 0.32)
+        XCTAssertTrue(adjustment.waitForExistence(timeout: 2))
+        XCTAssertEqual(adjustment.label, "亮度")
+        drag(0.32, 0.45, to: 0.54, 0.45)
+        XCTAssertTrue(seek.waitForExistence(timeout: 2), "还原画面后未恢复进度手势")
+    }
+
+    @MainActor func testFullPlayerLock() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        rotate(app, to: .landscapeLeft)
+        let lock = app.buttons["playerOrientationLock"]
+        let play = app.buttons["播放"]
+        let queue = app.buttons["localPlaylist"]
+        let close = app.buttons["关闭本地播放"]
+        XCTAssertTrue(lock.waitForExistence(timeout: 4))
+        XCTAssertEqual(lock.value as? String, "未锁定")
+        lock.tap()
+        XCTAssertEqual(lock.value as? String, "仅限横屏")
+        XCTAssertTrue(play.isHittable && queue.isHittable && close.isHittable)
+        let elapsed = app.staticTexts["playerElapsed"].label
+        capture("lock-landscape-only")
+        lock.tap()
+        XCTAssertEqual(lock.value as? String, "操作锁定")
+        XCTAssertFalse(play.exists || queue.exists || close.exists)
+        capture("lock-controls-blocked")
+        XCTAssertTrue(lock.waitForNonExistence(timeout: 5), "暂停时解锁按钮没有自动收起")
+        capture("lock-controls-hidden")
+
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        point(0.22, 0.45).press(forDuration: 0.05, thenDragTo: point(0.64, 0.45))
+        XCTAssertFalse(app.descendants(matching: .any)["playerSeek"].exists)
+        for x: CGFloat in [0.18, 0.82] {
+            point(x, 0.68).press(forDuration: 0.05, thenDragTo: point(x, 0.32))
+            XCTAssertFalse(app.descendants(matching: .any)["playerAdjustment"].exists)
+        }
+        app.pinch(withScale: 1.7, velocity: 1)
+        XCTAssertFalse(app.descendants(matching: .any)["playerZoom"].exists)
+        edgeSwipeBack(app)
+        XCTAssertFalse(row.exists && row.isHittable, "操作锁定时侧滑退出了播放器")
+        XCTAssertFalse(lock.exists)
+        let blank = point(0.3, 0.35)
+        blank.tap()
+        XCTAssertTrue(lock.waitForExistence(timeout: 3))
+        blank.doubleTap()
+        XCTAssertFalse(play.exists || pause.exists || queue.exists || close.exists)
+        XCTAssertEqual(lock.value as? String, "操作锁定")
+        capture("lock-unlock-visible")
+        lock.tap()
+        XCTAssertEqual(lock.value as? String, "未锁定")
+        XCTAssertTrue(play.isHittable && queue.isHittable && close.isHittable)
+        XCTAssertEqual(app.staticTexts["playerElapsed"].label, elapsed)
+        XCTAssertFalse(app.buttons["还原画面"].exists)
+        capture("lock-controls-restored")
     }
 
     @MainActor func testLandscapeControlsAndVisibleAutoNext() {
@@ -604,12 +748,18 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(battery.waitForExistence(timeout: 4))
         XCTAssertEqual(battery.label, "电池电量")
         XCTAssertGreaterThan(battery.frame.minX, app.buttons["playerOrientationLock"].frame.maxX)
-        for name in ["上一个", "播放", "下一个", "播放速度", "localPlaylist"] {
+        let previous = app.buttons["上一个"].frame
+        let next = app.buttons["下一个"].frame
+        XCTAssertEqual(play.frame.midX, app.frame.midX, accuracy: 2)
+        XCTAssertLessThan(previous.maxX, play.frame.minX)
+        XCTAssertGreaterThan(next.minX, play.frame.maxX)
+        XCTAssertEqual((previous.midX + next.midX) / 2, play.frame.midX, accuracy: 2)
+        for name in ["播放速度", "localPlaylist"] {
             let button = app.buttons[name]
             XCTAssertGreaterThan(button.frame.midX, app.frame.midX, "\(name) 没有靠右")
             XCTAssertLessThan(button.frame.maxX, app.frame.maxX)
         }
-        capture("landscape-right-controls")
+        capture("landscape-centered-controls")
         app.sliders["播放进度"].adjust(toNormalizedSliderPosition: 0.96)
         let video = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.4))
         video.tap()

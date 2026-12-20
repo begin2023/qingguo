@@ -130,5 +130,55 @@ struct PhonePlayerAdjustmentTests {
         #expect(PhonePlayerZoomPolicy.settledScale(1.2) == 1.2)
         #expect(PhonePlayerZoomPolicy.settledScale(8) == 3)
     }
+
+    @Test func zoomKeepsThePinchFocusUnderMovingFingers() {
+        let size = CGSize(width: 800, height: 400)
+        let first = PhonePlayerZoom().pinched(
+            by: 2, from: CGPoint(x: 600, y: 100), to: CGPoint(x: 620, y: 130),
+            viewport: size, video: size
+        )
+        #expect(first.scale == 2)
+        #expect(first.offset == CGSize(width: -180, height: 130))
+        let second = first.pinched(
+            by: 2, from: CGPoint(x: 620, y: 130), to: CGPoint(x: 620, y: 130),
+            viewport: size, video: size
+        )
+        #expect(second.scale == 3)
+        #expect(second.offset == CGSize(width: -380, height: 230))
+        let reset = second.pinched(by: 0.35, from: .zero, to: .zero, viewport: size, video: size)
+        #expect(reset.settled == PhonePlayerZoom())
+    }
+
+    @Test func panBoundsRespectVideoAspectAndLetterboxing() {
+        let wide = CGSize(width: 800, height: 400)
+        let tall = CGSize(width: 400, height: 800)
+        let zoom = PhonePlayerZoom(scale: 2)
+        let drag = CGPoint(x: 900, y: -900)
+        #expect(zoom.moved(by: drag, viewport: wide, video: wide).offset == CGSize(width: 400, height: -200))
+        #expect(zoom.moved(by: drag, viewport: tall, video: wide).offset == CGSize(width: 200, height: 0))
+        #expect(zoom.moved(by: drag, viewport: wide, video: tall).offset == CGSize(width: 0, height: -200))
+        let edge = zoom.moved(by: drag, viewport: wide, video: CGSize(width: 1200, height: 800))
+        #expect(edge.offset == CGSize(width: 200, height: -200))
+        let reversed = edge.moved(by: CGPoint(x: -5, y: 5), viewport: wide, video: CGSize(width: 1200, height: 800))
+        #expect(reversed.offset == CGSize(width: 195, height: -195))
+        #expect(edge.bounded(viewport: .zero, video: wide).offset == .zero)
+        #expect(edge.bounded(viewport: wide, video: .zero).offset == .zero)
+        #expect(PhonePlayerZoom().moved(by: drag, viewport: wide, video: wide) == PhonePlayerZoom())
+    }
+
+    @Test func zoomedPanTakesPriorityAcrossTheEntireSurface() {
+        for x: CGFloat in [5, 160, 810] {
+            for translation in [CGPoint(x: 120, y: 0), CGPoint(x: 0, y: -120), CGPoint(x: -38, y: 50)] {
+                #expect(PhonePlayerGesturePolicy.intent(
+                    startLocation: CGPoint(x: x, y: 200), size: CGSize(width: 956, height: 440),
+                    translation: translation, isLandscape: true, canSeek: true, zoomed: true
+                ) == .moveVideo)
+            }
+        }
+        #expect(PhonePlayerGesturePolicy.intent(
+            startLocation: CGPoint(x: 200, y: 450), size: CGSize(width: 440, height: 956),
+            translation: CGPoint(x: 0, y: 120), isLandscape: false, canSeek: false, zoomed: true
+        ) == .moveVideo)
+    }
 }
 #endif

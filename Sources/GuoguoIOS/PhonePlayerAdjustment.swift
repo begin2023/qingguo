@@ -21,6 +21,7 @@ struct PhonePlayerAdjustment: Equatable, Sendable {
 enum PhonePlayerGestureIntent: Equatable, Sendable {
     case adjust(PhonePlayerAdjustmentKind)
     case seek
+    case moveVideo
 }
 
 struct PhonePlayerSeek: Equatable, Sendable {
@@ -73,6 +74,52 @@ enum PhonePlayerZoomPolicy {
     }
 }
 
+struct PhonePlayerZoom: Equatable, Sendable {
+    var scale: CGFloat = PhonePlayerZoomPolicy.minimumScale
+    var offset: CGSize = .zero
+
+    var isZoomed: Bool { scale > PhonePlayerZoomPolicy.minimumScale }
+
+    var settled: Self {
+        PhonePlayerZoomPolicy.settledScale(scale) == 1 ? Self() : self
+    }
+
+    func pinched(
+        by magnification: CGFloat, from start: CGPoint, to current: CGPoint,
+        viewport: CGSize, video: CGSize
+    ) -> Self {
+        let next = PhonePlayerZoomPolicy.scale(startingAt: scale, magnification: magnification)
+        let ratio = next / scale
+        let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let position = CGSize(
+            width: current.x - center.x - (start.x - center.x - offset.width) * ratio,
+            height: current.y - center.y - (start.y - center.y - offset.height) * ratio
+        )
+        return Self(scale: next, offset: position).bounded(viewport: viewport, video: video)
+    }
+
+    func moved(by translation: CGPoint, viewport: CGSize, video: CGSize) -> Self {
+        let position = CGSize(width: offset.width + translation.x, height: offset.height + translation.y)
+        return Self(scale: scale, offset: position).bounded(viewport: viewport, video: video)
+    }
+
+    func bounded(viewport: CGSize, video: CGSize) -> Self {
+        guard isZoomed, viewport.width > 0, viewport.height > 0,
+              video.width > 0, video.height > 0, video.width.isFinite, video.height.isFinite else {
+            return Self(scale: scale)
+        }
+        let fit = min(viewport.width / video.width, viewport.height / video.height)
+        func clamp(_ position: CGFloat, content: CGFloat, available: CGFloat) -> CGFloat {
+            let limit = max(0, (content * fit * scale - available) / 2)
+            return position.isFinite ? min(limit, max(-limit, position)) : 0
+        }
+        return Self(scale: scale, offset: CGSize(
+            width: clamp(offset.width, content: video.width, available: viewport.width),
+            height: clamp(offset.height, content: video.height, available: viewport.height)
+        ))
+    }
+}
+
 enum PhonePlayerGesturePolicy {
     static let minimumLeadingInset: CGFloat = 28
     static let minimumVerticalTravel: CGFloat = 1
@@ -88,8 +135,10 @@ enum PhonePlayerGesturePolicy {
         size: CGSize,
         translation: CGPoint,
         isLandscape: Bool,
-        canSeek: Bool
+        canSeek: Bool,
+        zoomed: Bool = false
     ) -> PhonePlayerGestureIntent? {
+        if zoomed { return .moveVideo }
         guard size.width > 0,
               startLocation.x > minimumLeadingInset,
               startLocation.x < size.width else { return nil }
