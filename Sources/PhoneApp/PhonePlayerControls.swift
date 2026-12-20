@@ -54,7 +54,8 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     let ended: Bool
     let showsCloseFallback: Bool
     let transitionID: UUID
-    let revealAfterTransition: Bool
+    var loadingTitle: String?
+    var downloadProgress = 0.0
     @Binding var seconds: Double
     let duration: Double
     @Binding var panel: PhonePlayerPanel?
@@ -76,7 +77,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     @State private var systemVolume = PhoneSystemVolumeController()
     @State private var visible = true
     @State private var loadedOnce = false
-    @State private var suppressAutomaticReveal = false
+    @State private var slowTransition = false
     @State private var playbackStatus = AVPlayer.TimeControlStatus.paused
     @State private var seeking = false
     @State private var boosting = false
@@ -95,9 +96,9 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     @State private var orientationLocked = false
 
     private var speed: PlaybackRate { PlaybackRate.resolve(rate) }
-    private var contentTransitioning: Bool { loadedOnce && !ready }
+    private var contentTransitioning: Bool { loadedOnce && !ready && !showsCloseFallback }
     private var controlsVisible: Bool {
-        (visible || ended) && !contentTransitioning && !boosting && adjustment == nil
+        (visible || ended) && !(loadedOnce && showsCloseFallback) && !boosting && adjustment == nil
             && seekState == nil && zoomHUDScale == nil && panel == nil
     }
 
@@ -131,8 +132,12 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                     controls(landscape: landscape)
                         .transition(.opacity)
                 }
-                if showsCloseFallback, !controlsVisible, panel == nil {
-                    failureControls
+                if panel == nil {
+                    if showsCloseFallback {
+                        if !controlsVisible { failureControls(landscape: landscape) }
+                    } else if !ready, !loadedOnce || (slowTransition && !controlsVisible) {
+                        loadingIndicator
+                    }
                 }
                 if boosting {
                     Label("2× 加速中", systemImage: "forward.fill")
@@ -194,9 +199,16 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         .preference(key: PlayerSwipeBlocked.self,
                     value: panel != nil || seeking || seekState?.isActive == true || boosting
                         || adjustment?.isActive == true || zooming || zoomHUDScale != nil)
+        .task(id: contentTransitioning ? transitionID : nil) {
+            slowTransition = false
+            guard contentTransitioning else { return }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            slowTransition = true
+        }
         .task(id: hideToken) {
+            guard visible, ready else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            guard ready, playbackStatus == .playing, !seeking, !boosting,
+            guard playbackStatus == .playing, !seeking, !boosting,
                   adjustment == nil, seekState == nil, zoomHUDScale == nil,
                   panel == nil, !voiceOver else { return }
             withAnimation(.easeOut(duration: 0.2)) { visible = false }
@@ -205,29 +217,17 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             guard playbackStatus != status else { return }
             playbackStatus = status
             if status == .paused { endBoost() }
-            if seekState == nil, ready, !suppressAutomaticReveal { reveal() }
+            if status == .playing, visible { hideToken = UUID() }
         }
         .onChange(of: ready) {
-            if !ready {
-                if loadedOnce {
-                    beginContentTransition()
-                } else {
-                    endBoost()
-                    seeking = false
-                    cancelAdjustment()
-                    cancelSeek()
-                    resetZoom()
-                }
-            } else {
+            if ready {
                 loadedOnce = true
-                if revealAfterTransition {
-                    reveal()
-                } else if visible {
-                    hideToken = UUID()
-                }
+                if visible { hideToken = UUID() }
+            } else {
+                resetPlaybackGestures()
             }
         }
-        .onChange(of: transitionID) { beginContentTransition() }
+        .onChange(of: transitionID) { resetPlaybackGestures() }
         .onChange(of: panel) {
             endBoost()
             cancelAdjustment()
@@ -272,7 +272,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             canZoom: ready && phase == .active && panel == nil,
             tap: {
                 finishZoomInteraction()
-                if visible && ready { visible = false } else { reveal() }
+                if visible && (ready || contentTransitioning) { visible = false } else { reveal() }
             },
             doubleTap: {
                 finishZoomInteraction()
@@ -309,19 +309,16 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         if visible { hideToken = UUID() }
     }
 
-    private func beginContentTransition() {
-        suppressAutomaticReveal = true
-        visible = false
+    private func resetPlaybackGestures() {
         hideToken = UUID()
         endBoost()
         seeking = false
         cancelAdjustment()
-        cancelSeek()
+        cancelSeek(restore: false)
         resetZoom()
     }
 
     private func reveal() {
-        suppressAutomaticReveal = false
         visible = true
         hideToken = UUID()
     }
@@ -486,7 +483,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
     private func zoom(_ gesturePhase: PhonePlayerGesturePhase, magnification: CGFloat) {
         switch gesturePhase {
         case .began:
-            guard ready, phase == .active, panel == nil, !contentTransitioning else { return }
+            guard ready, phase == .active, panel == nil else { return }
             endBoost()
             cancelAdjustment()
             cancelSeek()
@@ -572,40 +569,64 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         activeScreen?.brightness = CGFloat(min(1, max(0, value)))
     }
 
+    private var loadingIndicator: some View {
+        VStack(spacing: 14) {
+            ProgressView().tint(.white)
+            if !loadedOnce, let loadingTitle {
+                Text(loadingTitle).font(.callout)
+                if downloadProgress > 0 {
+                    ProgressView(value: downloadProgress).frame(width: 160).tint(.coral)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func playerHeader(landscape: Bool) -> some View {
+        HStack(spacing: 6) {
+            Button { playerCloseRequested.wrappedValue = true } label: { icon("chevron.left") }
+                .accessibilityLabel(closeLabel)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            if controlsVisible {
+                header()
+                if landscape { orientationLockButton }
+            }
+            if landscape {
+                PhonePlayerBattery()
+                    .padding(.leading, 8)
+                    .padding(.trailing, 4)
+            }
+        }
+        .padding(.horizontal, 12).padding(.top, 4)
+    }
+
     private func controls(landscape: Bool) -> some View {
         ZStack {
             LinearGradient(colors: [.black.opacity(0.78), .clear, .clear, .black.opacity(0.9)],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea().allowsHitTesting(false)
             VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    Button { playerCloseRequested.wrappedValue = true } label: { icon("chevron.left") }
-                        .accessibilityLabel(closeLabel)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
-                        if !subtitle.isEmpty {
-                            Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    header()
-                    if landscape {
-                        orientationLockButton
-                    }
-                }
-                .padding(.horizontal, 12).padding(.top, 4)
+                playerHeader(landscape: landscape)
                 Spacer(minLength: 0)
                 VStack(spacing: 5) {
-                    if ready && duration > 0 {
+                    if ready || contentTransitioning {
+                        let canScrub = ready && duration.isFinite && duration > 0
                         HStack(spacing: 12) {
-                            Text(clock(seconds)).accessibilityIdentifier("playerElapsed")
-                            Slider(value: $seconds, in: 0...duration) { editing in
+                            Text(canScrub ? clock(seconds) : "00:00").accessibilityIdentifier("playerElapsed")
+                            Slider(value: canScrub ? $seconds : .constant(0), in: 0...(canScrub ? duration : 1)) { editing in
                                 seeking = editing
                                 scrub(editing)
                                 reveal()
                             }
+                            .disabled(!canScrub)
                             .tint(.coral).accessibilityLabel("播放进度")
-                            Text(clock(duration))
+                            Text(canScrub ? clock(duration) : "--:--")
                         }
                         .font(.caption.monospacedDigit())
                         .padding(.horizontal, 6)
@@ -617,46 +638,47 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                         .accessibilityLabel("播放速度").accessibilityValue(speed.label)
                         tools()
                     }
-                    .frame(maxWidth: toolsWidth)
+                    .frame(maxWidth: landscape ? min(toolsWidth, 352) : toolsWidth)
                     .background(.white.opacity(0.12), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.5).allowsHitTesting(false))
+                    .frame(maxWidth: .infinity, alignment: landscape ? .trailing : .center)
                 }
                 .padding(.horizontal, 16).padding(.bottom, 6)
             }
-            if ready {
-                let paused = playbackStatus == .paused
-                HStack(spacing: 34) {
+            if ready || contentTransitioning {
+                let paused = ready && playbackStatus == .paused
+                HStack(spacing: landscape ? 12 : 34) {
                     if let previous { stepButton(previous, symbol: "backward.end.fill") }
                     Button { togglePlay(); reveal() } label: {
-                        Image(systemName: ended ? "arrow.counterclockwise" : paused ? "play.fill" : "pause.fill")
-                            .font(.title.weight(.semibold)).frame(width: 64, height: 64)
-                            .background(.black.opacity(0.42), in: Circle())
+                        Group {
+                            if contentTransitioning && slowTransition {
+                                ProgressView().tint(.white)
+                            } else {
+                                Image(systemName: ended ? "arrow.counterclockwise" : paused ? "play.fill" : "pause.fill")
+                                    .font(.title.weight(.semibold))
+                            }
+                        }
+                        .frame(width: 64, height: 64)
+                        .background(.black.opacity(0.42), in: Circle())
                     }
-                    .accessibilityLabel(ended ? "重播" : paused ? "播放" : "暂停")
+                    .accessibilityLabel(!ready ? "正在准备播放" : ended ? "重播" : paused ? "播放" : "暂停")
                     if let next { stepButton(next, symbol: "forward.end.fill") }
                 }
+                .disabled(!ready)
                 .shadow(radius: 4)
+                .padding(.horizontal, landscape ? 8 : 0)
+                .background(.black.opacity(landscape ? 0.28 : 0), in: Capsule())
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, alignment: landscape ? .trailing : .center)
             }
         }
         .buttonStyle(.plain)
         .tint(.white)
     }
 
-    private var failureControls: some View {
+    private func failureControls(landscape: Bool) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Button { playerCloseRequested.wrappedValue = true } label: { icon("chevron.left") }
-                    .accessibilityLabel(closeLabel)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
-                    if !subtitle.isEmpty {
-                        Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
+            playerHeader(landscape: landscape)
             Spacer(minLength: 0)
         }
         .background(
@@ -704,7 +726,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
 
     private func stepButton(_ step: PhonePlayerStep, symbol: String) -> some View {
         Button {
-            beginContentTransition()
+            reveal()
             step.action()
         } label: { icon(symbol) }
             .disabled(!step.enabled).opacity(step.enabled ? 1 : 0.35)

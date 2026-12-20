@@ -38,7 +38,6 @@ struct PhoneLocalPlayer: View {
             subtitle: videos.count > 1 ? "本地视频 · \(index + 1) / \(videos.count)" : "本地视频",
             closeLabel: "关闭本地播放", ready: ready && !failed, ended: ended,
             showsCloseFallback: failed, transitionID: transitionID,
-            revealAfterTransition: false,
             seconds: $seconds, duration: duration, panel: $panel,
             togglePlay: togglePlay, scrub: scrub,
             previous: videos.count > 1 ? PhonePlayerStep(label: "上一个", enabled: index > 0) {
@@ -95,8 +94,6 @@ struct PhoneLocalPlayer: View {
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button("重试") { load() }.buttonStyle(.bordered)
                     }.padding()
-                } else if !ready {
-                    ProgressView().tint(.white).allowsHitTesting(false)
                 }
             }
         }
@@ -141,12 +138,12 @@ struct PhoneLocalPlayer: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
-            ended = true
             save(completed: true)
             if autoplay, scenePhase == .active, index + 1 < videos.count {
-                transitionID = UUID()
                 index += 1
                 load()
+            } else {
+                ended = true
             }
         }
     }
@@ -173,6 +170,7 @@ struct PhoneLocalPlayer: View {
     }
 
     private func load() {
+        transitionID = UUID()
         seconds = 0
         duration = 0
         seeking = false
@@ -190,7 +188,6 @@ struct PhoneLocalPlayer: View {
     private func jump(to target: Int) {
         guard videos.indices.contains(target) else { return }
         save()
-        transitionID = UUID()
         index = target
         load()
     }

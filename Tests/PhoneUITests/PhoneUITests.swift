@@ -416,12 +416,12 @@ final class PhoneUITests: XCTestCase {
         capture("rotated-episodes")
         second.tap()
         XCTAssertTrue(second.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["暂停"].waitForNonExistence(timeout: 2),
-                      "切换集数后播放器控件仍然弹出")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45)).tap()
+        XCTAssertTrue(app.buttons["关闭播放"].exists, "从选集面板切集后控制栏消失")
         XCTAssertTrue(app.staticTexts["第 2 集"].waitForExistence(timeout: 10))
         XCTAssertTrue(pause.waitForExistence(timeout: 55))
         pause.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["playerBattery"].exists)
+        XCTAssertGreaterThan(app.buttons["播放速度"].frame.midX, app.frame.midX)
         capture("second-episode")
         app.buttons["清晰度"].tap()
         XCTAssertTrue(app.staticTexts["清晰度"].waitForExistence(timeout: 5))
@@ -560,14 +560,8 @@ final class PhoneUITests: XCTestCase {
         videoArea.tap()
         XCTAssertTrue(app.buttons["关闭本地播放"].waitForExistence(timeout: 4))
         app.buttons["下一个"].tap()
-        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 2),
-                      "切换下一集时播放器控件仍然弹出")
-        Thread.sleep(forTimeInterval: 2.5)
-        XCTAssertFalse(app.buttons["关闭本地播放"].exists, "下一集加载完成后不应自动弹出控件")
-        capture("seamless-next-episode")
-
-        videoArea.tap()
-        XCTAssertTrue(app.buttons["localPlaylist"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["关闭本地播放"].exists, "点下一个后控制栏立即消失")
+        XCTAssertTrue(app.buttons["暂停"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["localPlaylist"].label.contains("2 / 2"))
         capture("seamless-next-episode-ready")
 
@@ -576,16 +570,10 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(queueRows.firstMatch.waitForExistence(timeout: 4))
         queueRows.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["playerPanelDone"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 2),
-                      "从选集面板切集时播放器控件仍然弹出")
-        Thread.sleep(forTimeInterval: 1.2)
-        XCTAssertFalse(app.buttons["关闭本地播放"].exists)
-        videoArea.tap()
-        XCTAssertTrue(app.buttons["localPlaylist"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["关闭本地播放"].exists)
         XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
 
-        videoArea.tap()
-        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 5))
         rotate(app, to: .landscapeLeft)
         app.pinch(withScale: 1.6, velocity: 1.0)
         XCTAssertTrue(zoomHUD.waitForExistence(timeout: 2), "横屏双指缩放没有显示")
@@ -594,6 +582,50 @@ final class PhoneUITests: XCTestCase {
                        "双指缩放误触了亮度或音量调节")
         capture("landscape-pinch-zoom")
         XCTAssertTrue(zoomHUD.waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor func testLandscapeControlsAndVisibleAutoNext() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        let play = app.buttons["播放"]
+        let battery = app.descendants(matching: .any)["playerBattery"]
+        XCTAssertTrue(play.waitForExistence(timeout: 4))
+        XCTAssertFalse(battery.exists)
+        XCTAssertEqual(play.frame.midX, app.frame.midX, accuracy: 2)
+
+        rotate(app, to: .landscapeLeft)
+        XCTAssertTrue(battery.waitForExistence(timeout: 4))
+        XCTAssertEqual(battery.label, "电池电量")
+        XCTAssertGreaterThan(battery.frame.minX, app.buttons["playerOrientationLock"].frame.maxX)
+        for name in ["上一个", "播放", "下一个", "播放速度", "localPlaylist"] {
+            let button = app.buttons[name]
+            XCTAssertGreaterThan(button.frame.midX, app.frame.midX, "\(name) 没有靠右")
+            XCTAssertLessThan(button.frame.maxX, app.frame.maxX)
+        }
+        capture("landscape-right-controls")
+        app.sliders["播放进度"].adjust(toNormalizedSliderPosition: 0.96)
+        let video = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.4))
+        video.tap()
+        XCTAssertTrue(battery.waitForNonExistence(timeout: 4))
+        video.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
+        play.tap()
+        XCTAssertTrue(app.staticTexts["Sample-02.mp4"].waitForExistence(timeout: 6),
+                      "自动切集时已唤出的控件应当保留")
+        XCTAssertTrue(pause.waitForExistence(timeout: 2))
+        XCTAssertTrue(battery.exists)
+        capture("auto-next-still-visible")
+        XCTAssertTrue(battery.waitForNonExistence(timeout: 5), "新一集未恢复自动收起")
+        XCTAssertFalse(app.buttons["关闭本地播放"].exists)
+        capture("auto-next-controls-faded")
     }
 
     @MainActor func testAutoNextEpisodeKeepsControlsHidden() throws {
@@ -626,9 +658,9 @@ final class PhoneUITests: XCTestCase {
         XCTAssertGreaterThan(target, 20)
         XCTAssertTrue(seekHUD.waitForNonExistence(timeout: 3))
 
-        Thread.sleep(forTimeInterval: Double(max(0, duration - target)) + 3)
-        XCTAssertFalse(app.buttons["关闭本地播放"].exists,
+        XCTAssertFalse(app.buttons["关闭本地播放"].waitForExistence(timeout: Double(max(0, duration - target)) + 2),
                        "自然播完并切到下一集后，播放器控件仍然弹出")
+        capture("auto-next-hidden")
         videoArea.tap()
         XCTAssertTrue(app.buttons["localPlaylist"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["localPlaylist"].label.contains("2 / 2"))
@@ -749,13 +781,11 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["播放列表"].waitForExistence(timeout: 5))
         app.buttons.matching(identifier: "localQueueRow").element(boundBy: 1).tap()
         XCTAssertTrue(app.buttons["playerPanelDone"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 2))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].exists)
         waitUntil(NSPredicate(format: "label CONTAINS %@", "2 / 2"), for: playlist,
                   timeout: 5, message: "切换播放列表项目后没有更新序号")
         app.buttons["上一个"].tap()
-        XCTAssertTrue(app.buttons["关闭本地播放"].waitForNonExistence(timeout: 2))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["关闭本地播放"].exists)
         waitUntil(NSPredicate(format: "label CONTAINS %@", "1 / 2"), for: playlist,
                   timeout: 5, message: "上一个按钮没有切回第一项")
         capture("local-player-second")
@@ -823,6 +853,8 @@ final class PhoneUITests: XCTestCase {
               let port = UInt16(value), port > 0 else { throw XCTSkip("需要本机测试视频服务") }
         let app = launch(fixturePort: port)
         app.tabBars.buttons["本地"].tap()
+        XCTAssertTrue(app.buttons["localOpenFolder"].waitForExistence(timeout: 4))
+        capture("local-empty-before-mac")
         app.buttons["localFromMac"].tap()
         let media = app.buttons["lanMediaRow"].firstMatch
         XCTAssertTrue(media.waitForExistence(timeout: 10))
@@ -841,17 +873,15 @@ final class PhoneUITests: XCTestCase {
         capture("remote-queue")
         app.buttons.matching(identifier: "remoteQueueButton").element(boundBy: 1).tap()
         XCTAssertTrue(app.buttons["playerPanelDone"].waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["播放速度"].waitForNonExistence(timeout: 2))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.staticTexts["Demo-2.mp4"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["播放速度"].exists)
+        XCTAssertTrue(app.staticTexts["Demo-2.mp4"].exists)
         waitUntil(NSPredicate(format: "label CONTAINS %@", "2 / 2"), for: playlist,
                   timeout: 5, message: "共享选集没有切到第二个视频")
         app.buttons["上一个"].tap()
-        XCTAssertTrue(app.buttons["播放速度"].waitForNonExistence(timeout: 2))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["播放速度"].exists)
         waitUntil(NSPredicate(format: "label CONTAINS %@", "1 / 2"), for: playlist,
                   timeout: 5, message: "共享播放器没有切回第一个视频")
-        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        XCTAssertTrue(pause.waitForExistence(timeout: 4))
         pause.tap()
         let speed = app.buttons["播放速度"]
         speed.tap()
@@ -871,6 +901,8 @@ final class PhoneUITests: XCTestCase {
         XCTAssertEqual(speed.value as? String, "1.5×")
 
         rotate(app, to: .landscapeLeft)
+        XCTAssertTrue(app.descendants(matching: .any)["playerBattery"].exists)
+        XCTAssertGreaterThan(playlist.frame.midX, app.frame.midX)
         verifyOrientationLock(app, captureName: "remote-landscape-locked")
 
         edgeSwipeBack(app)

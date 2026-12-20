@@ -19,8 +19,6 @@ struct PhonePlayer: View {
     @State private var startPaused = false
     @State private var failure: String?
     @State private var panel: PhonePlayerPanel?
-    @State private var transitionID = UUID()
-    @State private var revealAfterTransition = false
     @State private var paused = false
     @State private var ended = false
     @State private var seeking = false
@@ -51,8 +49,9 @@ struct PhonePlayer: View {
             player: player, title: drama.title,
             subtitle: session.current.map { "第 \($0.number) 集" } ?? "",
             closeLabel: "关闭播放", ready: session.ready, ended: ended,
-            showsCloseFallback: failure != nil, transitionID: transitionID,
-            revealAfterTransition: revealAfterTransition,
+            showsCloseFallback: failure != nil, transitionID: request,
+            loadingTitle: session.current == nil ? "正在加载选集" : "正在准备播放",
+            downloadProgress: session.download,
             seconds: $seconds, duration: duration, panel: $panel,
             togglePlay: togglePlay, scrub: scrub,
             previous: PhonePlayerStep(label: "上一集", enabled: session.previous != nil) {
@@ -110,15 +109,7 @@ struct PhonePlayer: View {
                         Button("重新播放", systemImage: "arrow.clockwise") { select(session.current) }
                             .buttonStyle(.borderedProminent).tint(.coral)
                     }.padding(.horizontal, 28)
-                } else if !session.ready {
-                    VStack(spacing: 14) {
-                        ProgressView().tint(.white)
-                        Text(session.current == nil ? "正在加载选集" : "正在准备播放").font(.callout)
-                        if session.download > 0 {
-                            ProgressView(value: session.download).frame(width: 160).tint(.coral)
-                        }
-                    }
-                } else if buffering {
+                } else if session.ready && buffering {
                     ProgressView().tint(.white).offset(y: 46).allowsHitTesting(false)
                 }
             }
@@ -130,11 +121,7 @@ struct PhonePlayer: View {
             if phase != .active { paused = true }
         }
         .onChange(of: quality) {
-            select(
-                session.current,
-                pause: session.ready && player.timeControlStatus == .paused,
-                revealControls: true
-            )
+            select(session.current, pause: session.ready && player.timeControlStatus == .paused)
         }
         .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in monitor() }
         .task {
@@ -212,13 +199,7 @@ struct PhonePlayer: View {
         }
     }
 
-    private func select(
-        _ episode: Episode?,
-        pause: Bool = false,
-        revealControls: Bool = false
-    ) {
-        transitionID = UUID()
-        revealAfterTransition = revealControls
+    private func select(_ episode: Episode?, pause: Bool = false) {
         ended = false
         target = episode
         startPaused = pause
