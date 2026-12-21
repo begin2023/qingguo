@@ -823,8 +823,10 @@ final class PhoneUITests: XCTestCase {
         lock.tap()
         XCTAssertEqual(lock.value as? String, "操作锁定")
         XCTAssertFalse(play.exists || queue.exists || close.exists)
+        XCTAssertTrue(app.staticTexts["playerClock"].exists)
         capture("lock-controls-blocked")
         XCTAssertTrue(lock.waitForNonExistence(timeout: 5), "暂停时解锁按钮没有自动收起")
+        XCTAssertFalse(app.staticTexts["playerClock"].exists)
         capture("lock-controls-hidden")
 
         func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
@@ -844,6 +846,7 @@ final class PhoneUITests: XCTestCase {
         let blank = point(0.3, 0.35)
         blank.tap()
         XCTAssertTrue(lock.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["playerClock"].exists)
         blank.doubleTap()
         XCTAssertFalse(play.exists || pause.exists || queue.exists || close.exists)
         XCTAssertEqual(lock.value as? String, "操作锁定")
@@ -868,14 +871,20 @@ final class PhoneUITests: XCTestCase {
         pause.tap()
         let play = app.buttons["播放"]
         let battery = app.descendants(matching: .any)["playerBattery"]
+        let clock = app.staticTexts["playerClock"]
         XCTAssertTrue(play.waitForExistence(timeout: 4))
-        XCTAssertFalse(battery.exists)
+        XCTAssertFalse(battery.exists || clock.exists)
         XCTAssertEqual(play.frame.midX, app.frame.midX, accuracy: 2)
+        capture("portrait-system-time")
 
         rotate(app, to: .landscapeLeft)
         XCTAssertTrue(battery.waitForExistence(timeout: 4))
         XCTAssertEqual(battery.label, "电池电量")
-        XCTAssertGreaterThan(battery.frame.minX, app.buttons["playerOrientationLock"].frame.maxX)
+        XCTAssertTrue(clock.exists)
+        XCTAssertFalse(clock.label.isEmpty)
+        XCTAssertGreaterThan(clock.frame.minX, app.buttons["playerOrientationLock"].frame.maxX)
+        XCTAssertGreaterThan(battery.frame.minX, clock.frame.maxX)
+        XCTAssertLessThan(battery.frame.maxX, app.frame.maxX)
         let previous = app.buttons["上一个"].frame
         let next = app.buttons["下一个"].frame
         XCTAssertEqual(play.frame.midX, app.frame.midX, accuracy: 2)
@@ -892,8 +901,10 @@ final class PhoneUITests: XCTestCase {
         let video = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.4))
         video.tap()
         XCTAssertTrue(battery.waitForNonExistence(timeout: 4))
+        XCTAssertFalse(clock.exists)
         video.tap()
         XCTAssertTrue(play.waitForExistence(timeout: 4))
+        XCTAssertTrue(clock.exists)
         XCTAssertTrue(app.buttons["localPlaylist"].label.contains("1 / 2"))
         play.tap()
         XCTAssertTrue(app.staticTexts["Sample-02.mp4"].waitForExistence(timeout: 6),
@@ -902,6 +913,7 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(battery.exists)
         capture("auto-next-still-visible")
         XCTAssertTrue(battery.waitForNonExistence(timeout: 5), "新一集未恢复自动收起")
+        XCTAssertFalse(clock.exists)
         XCTAssertFalse(app.buttons["关闭本地播放"].exists)
         capture("auto-next-controls-faded")
     }

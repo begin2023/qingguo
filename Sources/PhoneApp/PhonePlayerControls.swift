@@ -184,7 +184,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                     if visible {
                         HStack(spacing: 6) {
                             orientationLockButton
-                            battery
+                            playerStatus
                         }
                         .padding(.horizontal, 12).padding(.top, 4)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -331,6 +331,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         }
         .onChange(of: rate) { if !boosting { player.applyPlaybackRate(speed) } }
         .onAppear {
+            PhonePlaybackAudio.configure()
             if let initialControlsVisible {
                 visible = initialControlsVisible
                 loadedOnce = true
@@ -706,7 +707,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 header()
                 if landscape { orientationLockButton }
             }
-            if landscape { battery }
+            if landscape { playerStatus }
         }
         .padding(.horizontal, 12).padding(.top, 4)
     }
@@ -792,11 +793,19 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
         .tint(.white)
     }
 
-    private var battery: some View {
-        PhonePlayerBattery()
-            .padding(.leading, 8)
-            .padding(.trailing, 4)
-            .shadow(radius: 3)
+    private var playerStatus: some View {
+        HStack(spacing: 10) {
+            TimelineView(.everyMinute) { context in
+                Text(context.date, style: .time)
+                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                    .accessibilityIdentifier("playerClock")
+            }
+            PhonePlayerBattery()
+        }
+        .fixedSize()
+        .padding(.leading, 8)
+        .padding(.trailing, 4)
+        .shadow(radius: 3)
     }
 
     private var orientationLockButton: some View {

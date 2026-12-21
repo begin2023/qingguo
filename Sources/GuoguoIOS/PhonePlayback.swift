@@ -2,6 +2,23 @@ import AVFoundation
 import Observation
 import Openhongguo
 
+#if os(iOS)
+@MainActor
+enum PhonePlaybackAudio {
+    static func configure() {
+        let session = AVAudioSession.sharedInstance()
+        guard session.category != .playback || session.mode != .default else { return }
+        do {
+            // Respect media volume in Silent Mode without adding movie audio processing.
+            // AVPlayer activates the session when playback starts.
+            try session.setCategory(.playback, mode: .default)
+        } catch {
+            Diagnostics.record("phone.audio.configure.failed", error: error)
+        }
+    }
+}
+#endif
+
 /// One instance per series. The screen owns the async playback task and calls
 /// stop() on dismissal. Requests can overlap during a swipe or quality change.
 @MainActor @Observable
