@@ -6,7 +6,11 @@ extension View {
         onDismiss: (() -> Void)? = nil,
         @ViewBuilder player: @escaping (Item) -> Player
     ) -> some View {
-        fullScreenCover(item: item, onDismiss: onDismiss) { selection in
+        fullScreenCover(item: item, onDismiss: {
+            // A season change can replace the current player without leaving playback.
+            if item.wrappedValue == nil { PhoneOrientationController.shared.playerDismissed() }
+            onDismiss?()
+        }) { selection in
             PhonePlayerCover(player: player(selection))
                 .presentationBackground(.clear)
         }

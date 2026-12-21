@@ -723,7 +723,7 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                 VStack(spacing: 5) {
                     if ready || contentTransitioning {
                         let canScrub = ready && duration.isFinite && duration > 0
-                        HStack(spacing: 12) {
+                        HStack(spacing: 8) {
                             Text(canScrub ? clock(seconds) : "00:00").accessibilityIdentifier("playerElapsed")
                             Slider(value: canScrub ? $seconds : .constant(0), in: 0...(canScrub ? duration : 1)) { editing in
                                 seeking = editing
@@ -733,9 +733,21 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
                             .disabled(!canScrub)
                             .tint(.coral).accessibilityLabel("播放进度")
                             Text(canScrub ? clock(duration) : "--:--")
+                            if playerLock == .unlocked {
+                                Button {
+                                    reveal()
+                                    PhoneOrientationController.shared.rotatePlayer(toLandscape: !landscape)
+                                } label: {
+                                    icon(landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                }
+                                .accessibilityLabel(landscape ? "切换到竖屏" : "切换到横屏")
+                                .accessibilityIdentifier("playerRotate")
+                            }
                         }
                         .font(.caption.monospacedDigit())
-                        .padding(.horizontal, 6)
+                        .frame(minHeight: 44)
+                        .padding(.leading, 6)
+                        .padding(.trailing, playerLock == .unlocked ? 0 : 6)
                     }
                     HStack(spacing: 0) {
                         PhonePlayerTool(title: speed == .normal ? "倍速" : speed.label, symbol: "speedometer") {

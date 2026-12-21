@@ -251,3 +251,10 @@ xcodebuild -project GuoguoIOS.xcodeproj -scheme Guoguo \
 - `PhonePlaybackAudioTests` 检查音频会话能从默认的 `soloAmbient` 切换到 `playback`。界面测试使用 `-GuoguoMuted`，只验证交互，无法代替真机静音模式下的扬声器听感检查。
 - **验证**　音频会话测试和 5 项定向界面测试通过，覆盖音量与亮度手势、通知中心返回续播、全锁、自动切集及在线选集。已在 iPhone 17 Pro Max 和 iPhone 17 模拟器截图中检查横竖屏时间、控件显隐和放大后的布局。
 - **交付**　已覆盖安装至 iPhone 17 Pro Max，并检查自动续签任务已加载，未在真机上启动播放。Mac Release 已安装至 `/Applications/轻果.app`。
+
+## 2026-12-21　iPhone 播放器手动转屏
+
+- 在线短剧、手机本地视频和「来自 Mac」共用进度条右端的双箭头。竖屏点按切到横屏，横屏点按切回竖屏。按钮随播放控件一起显隐。
+- 通过 `UIWindowScene.requestGeometryUpdate` 请求单次旋转，保留系统自动旋转和原有的横屏锁定、全锁操作。锁定期间隐藏手动转屏按钮，防止误触。手动横屏后若手机仍竖直，退出播放时恢复竖屏。
+- **验证**　iPhone 17 Pro Max 和 iPhone 17 模拟器通过 5 项定向测试。设备保持竖直时，本地视频可以手动横竖屏往返，暂停位置不变，播放中转屏后继续播放。另检查了共享样片手动转屏、横屏锁定与全锁、进度拖动与自动切集、在线短剧的选集和缩放。已查看横竖屏、空状态及带内容的列表截图。
+- **交付**　已覆盖安装至 iPhone 17 Pro Max，自动续签任务已加载。未操作真机的系统方向锁定开关或启动真机播放器。Mac Release 已安装至 `/Applications/轻果.app`。

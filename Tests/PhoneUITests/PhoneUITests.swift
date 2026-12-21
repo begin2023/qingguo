@@ -491,6 +491,8 @@ final class PhoneUITests: XCTestCase {
         let pause = app.buttons["暂停"]
         XCTAssertTrue(pause.waitForExistence(timeout: 55))
         pause.tap()
+        XCTAssertTrue(app.buttons["playerRotate"].isHittable)
+        capture("online-portrait-controls")
         app.buttons["选集"].tap()
         let second = app.buttons["第 2 集"]
         XCTAssertTrue(second.waitForExistence(timeout: 5))
@@ -798,6 +800,51 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(seek.waitForExistence(timeout: 2), "还原画面后未恢复进度手势")
     }
 
+    @MainActor func testManualPlayerRotationWhileDeviceStaysPortrait() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        let play = app.buttons["播放"]
+        let rotateButton = app.buttons["playerRotate"]
+        let lock = app.buttons["playerOrientationLock"]
+        let elapsed = app.staticTexts["playerElapsed"]
+        XCTAssertTrue(play.waitForExistence(timeout: 4))
+        let position = elapsed.label
+        XCTAssertEqual(rotateButton.label, "切换到横屏")
+        XCTAssertGreaterThan(rotateButton.frame.minX, app.sliders["播放进度"].frame.maxX)
+        capture("manual-portrait")
+
+        rotateButton.tap()
+        XCTAssertTrue(lock.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        XCTAssertEqual(lock.value as? String, "未锁定")
+        XCTAssertEqual(rotateButton.label, "切换到竖屏")
+        XCTAssertTrue(play.isHittable)
+        XCTAssertEqual(elapsed.label, position)
+        capture("manual-landscape")
+
+        rotateButton.tap()
+        XCTAssertTrue(lock.waitForNonExistence(timeout: 5))
+        XCTAssertLessThan(app.frame.width, app.frame.height)
+        XCTAssertEqual(rotateButton.label, "切换到横屏")
+        XCTAssertTrue(play.isHittable)
+        XCTAssertEqual(elapsed.label, position)
+        play.tap()
+        rotateButton.tap()
+        XCTAssertTrue(lock.waitForExistence(timeout: 5))
+        XCTAssertTrue(pause.isHittable)
+        app.buttons["关闭本地播放"].tap()
+        waitForRoot("本地视频", in: app)
+        XCTAssertLessThan(app.frame.width, app.frame.height, "退出播放器后没有恢复竖屏")
+        capture("manual-rotation-dismissed")
+    }
+
     @MainActor func testFullPlayerLock() {
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = launch(localFiles: true)
@@ -817,6 +864,7 @@ final class PhoneUITests: XCTestCase {
         XCTAssertEqual(lock.value as? String, "未锁定")
         lock.tap()
         XCTAssertEqual(lock.value as? String, "仅限横屏")
+        XCTAssertFalse(app.buttons["playerRotate"].exists)
         XCTAssertTrue(play.isHittable && queue.isHittable && close.isHittable)
         let elapsed = app.staticTexts["playerElapsed"].label
         capture("lock-landscape-only")
@@ -853,6 +901,7 @@ final class PhoneUITests: XCTestCase {
         capture("lock-unlock-visible")
         lock.tap()
         XCTAssertEqual(lock.value as? String, "未锁定")
+        XCTAssertTrue(app.buttons["playerRotate"].isHittable)
         XCTAssertTrue(play.isHittable && queue.isHittable && close.isHittable)
         XCTAssertEqual(app.staticTexts["playerElapsed"].label, elapsed)
         XCTAssertFalse(app.buttons["还原画面"].exists)
@@ -1190,8 +1239,9 @@ final class PhoneUITests: XCTestCase {
         pause.tap()
         XCTAssertEqual(speed.value as? String, "1.5×")
 
-        rotate(app, to: .landscapeLeft)
-        XCTAssertTrue(app.descendants(matching: .any)["playerBattery"].exists)
+        app.buttons["playerRotate"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["playerBattery"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
         XCTAssertGreaterThan(playlist.frame.midX, app.frame.midX)
         verifyOrientationLock(app, captureName: "remote-landscape-locked")
 

@@ -83,12 +83,27 @@ final class PhoneOrientationController {
     static let shared = PhoneOrientationController()
 
     private var owner: UUID?
+    private var manualLandscape = false
 
     var supportedOrientations: UIInterfaceOrientationMask {
         owner == nil ? .allButUpsideDown : .landscape
     }
 
     private init() {}
+
+    func rotatePlayer(toLandscape landscape: Bool) {
+        guard owner == nil else { return }
+        // Request a single rotation without restricting subsequent device rotations.
+        manualLandscape = landscape
+        requestGeometryUpdate(landscape ? .landscape : .portrait)
+    }
+
+    func playerDismissed() {
+        guard manualLandscape else { return }
+        manualLandscape = false
+        guard owner == nil, !UIDevice.current.orientation.isLandscape else { return }
+        requestGeometryUpdate(.portrait)
+    }
 
     func isLocked(by owner: UUID) -> Bool {
         self.owner == owner
