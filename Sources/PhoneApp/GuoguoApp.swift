@@ -82,25 +82,51 @@ enum PhoneTestEnvironment {
 final class PhoneOrientationController {
     static let shared = PhoneOrientationController()
 
+    private enum Rotation {
+        case automatic, manualLandscape, preservingLandscape
+    }
+
     private var owner: UUID?
-    private var manualLandscape = false
+    private var rotation = Rotation.automatic
 
     var supportedOrientations: UIInterfaceOrientationMask {
-        owner == nil ? .allButUpsideDown : .landscape
+        owner != nil || rotation == .preservingLandscape ? .landscape : .allButUpsideDown
     }
 
     private init() {}
 
     func rotatePlayer(toLandscape landscape: Bool) {
         guard owner == nil else { return }
-        // Request a single rotation without restricting subsequent device rotations.
-        manualLandscape = landscape
+        rotation = landscape ? .manualLandscape : .automatic
         requestGeometryUpdate(landscape ? .landscape : .portrait)
     }
 
+    func playerSceneChanged(from previous: ScenePhase, to phase: ScenePhase) {
+        guard owner == nil else { return }
+        if previous == .active, rotation == .manualLandscape {
+            // Capture the visible orientation before UIKit reorients the inactive scene.
+            guard activeWindowScene?.effectiveGeometry.interfaceOrientation.isLandscape == true else {
+                rotation = .automatic
+                return
+            }
+            rotation = .preservingLandscape
+            refreshSupportedOrientations()
+        } else if phase == .active, rotation == .preservingLandscape {
+            // UIKit caches the landscape-only mask. Restore device rotation and
+            // the current selection together before drawing the next frame.
+            rotation = .manualLandscape
+            UIView.performWithoutAnimation {
+                refreshSupportedOrientations()
+                requestGeometryUpdate(.landscape)
+            }
+        }
+    }
+
     func playerDismissed() {
-        guard manualLandscape else { return }
-        manualLandscape = false
+        guard rotation != .automatic else { return }
+        let wasPreserving = rotation == .preservingLandscape
+        rotation = .automatic
+        if wasPreserving { refreshSupportedOrientations() }
         guard owner == nil, !UIDevice.current.orientation.isLandscape else { return }
         requestGeometryUpdate(.portrait)
     }
@@ -124,6 +150,7 @@ final class PhoneOrientationController {
         guard self.owner == owner else { return }
         let target = unlockedTarget()
         self.owner = nil
+        if target == .portrait { rotation = .automatic }
         refreshSupportedOrientations()
         requestGeometryUpdate(target)
     }

@@ -316,7 +316,8 @@ struct PhonePlayerStage<VideoOverlay: View, Header: View, Tools: View, PanelCont
             finishZoomInteraction()
             if panel != nil { reveal() } else { hideToken = UUID() }
         }
-        .onChange(of: phase) {
+        .onChange(of: phase) { previous, phase in
+            PhoneOrientationController.shared.playerSceneChanged(from: previous, to: phase)
             if phase != .active {
                 endBoost()
                 cancelAdjustment()

@@ -55,6 +55,16 @@ final class PhoneUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.4)
     }
 
+    @MainActor private func switchAwayAndReturn(_ app: XCUIApplication) {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.activate()
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 5))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        // The scene becomes foreground before the app-switch animation finishes.
+        Thread.sleep(forTimeInterval: 0.8)
+    }
+
     @MainActor private func waitUntil(_ predicate: NSPredicate, for element: XCUIElement,
                                       timeout: TimeInterval, message: String) {
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
@@ -829,20 +839,62 @@ final class PhoneUITests: XCTestCase {
         XCTAssertEqual(elapsed.label, position)
         capture("manual-landscape")
 
+        switchAwayAndReturn(app)
+        XCTAssertTrue(lock.waitForExistence(timeout: 4), "从其他应用返回后手动横屏丢失")
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        XCTAssertEqual(lock.value as? String, "未锁定")
+        XCTAssertTrue(play.isHittable)
+        XCTAssertEqual(elapsed.label, position)
+        capture("manual-landscape-return")
+
         rotateButton.tap()
         XCTAssertTrue(lock.waitForNonExistence(timeout: 5))
+        switchAwayAndReturn(app)
         XCTAssertLessThan(app.frame.width, app.frame.height)
         XCTAssertEqual(rotateButton.label, "切换到横屏")
         XCTAssertTrue(play.isHittable)
         XCTAssertEqual(elapsed.label, position)
+        capture("manual-portrait-return")
         play.tap()
         rotateButton.tap()
         XCTAssertTrue(lock.waitForExistence(timeout: 5))
         XCTAssertTrue(pause.isHittable)
+        switchAwayAndReturn(app)
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        if !pause.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.35)).tap()
+        }
+        XCTAssertTrue(pause.waitForExistence(timeout: 4))
+        pause.tap()
+        capture("manual-playing-return")
         app.buttons["关闭本地播放"].tap()
         waitForRoot("本地视频", in: app)
         XCTAssertLessThan(app.frame.width, app.frame.height, "退出播放器后没有恢复竖屏")
         capture("manual-rotation-dismissed")
+    }
+
+    @MainActor func testAutoRotationAfterManualLandscapeReturn() {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(localFiles: true)
+        app.tabBars.buttons["本地"].tap()
+        let row = app.buttons.matching(identifier: "localVideoRow").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let pause = app.buttons["暂停"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        pause.tap()
+        let lock = app.buttons["playerOrientationLock"]
+        app.buttons["playerRotate"].tap()
+        XCTAssertTrue(lock.waitForExistence(timeout: 5))
+        switchAwayAndReturn(app)
+        XCTAssertTrue(lock.waitForExistence(timeout: 4))
+        rotate(app, to: .landscapeLeft)
+        rotate(app, to: .portrait)
+        XCTAssertTrue(lock.waitForNonExistence(timeout: 4))
+        switchAwayAndReturn(app)
+        XCTAssertLessThan(app.frame.width, app.frame.height, "已自动转回竖屏，不应再恢复旧的横屏")
+        XCTAssertTrue(app.buttons["播放"].isHittable)
     }
 
     @MainActor func testFullPlayerLock() {
