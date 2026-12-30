@@ -147,12 +147,16 @@ final class PhoneOrientationController {
     }
 
     private func resumeLandscape() {
-        // Refresh UIKit's cached mask so the next device rotation works, but
-        // keep the player horizontal even when the phone is currently upright.
+        // Remember which side was up before UIKit refreshes its orientation mask.
+        let target: UIInterfaceOrientationMask = switch activeWindowScene?.effectiveGeometry.interfaceOrientation {
+        case .landscapeLeft: .landscapeLeft
+        case .landscapeRight: .landscapeRight
+        default: .landscape
+        }
         rotation = .manualLandscape
         UIView.performWithoutAnimation {
             refreshSupportedOrientations()
-            requestGeometryUpdate(.landscape)
+            requestGeometryUpdate(target)
         }
     }
 
