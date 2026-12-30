@@ -75,25 +75,27 @@ final class PhoneUITests: XCTestCase {
         _ app: XCUIApplication,
         captureName: String
     ) {
-        defer { XCUIDevice.shared.orientation = .portrait }
         let lock = app.buttons["playerOrientationLock"]
         XCTAssertTrue(lock.waitForExistence(timeout: 5), "横屏播放器没有锁定按钮")
         XCTAssertEqual(lock.value as? String, "未锁定")
         lock.tap()
         XCTAssertEqual(lock.value as? String, "仅限横屏")
         capture(captureName)
-        XCUIDevice.shared.orientation = .portrait
-        Thread.sleep(forTimeInterval: 1.2)
+        if XCUIDevice.shared.orientation != .portrait {
+            XCUIDevice.shared.orientation = .portrait
+            Thread.sleep(forTimeInterval: 1.2)
+        }
         XCTAssertTrue(app.frame.width > app.frame.height, "锁定后设备转回竖屏了")
         lock.tap()
         XCTAssertEqual(lock.value as? String, "操作锁定")
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
         lock.tap()
-        let deadline = Date().addingTimeInterval(5)
-        while app.frame.width > app.frame.height, Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.1)
-        }
-        XCTAssertTrue(app.frame.width < app.frame.height, "解除锁定后没有恢复竖屏")
+        let rotateButton = app.buttons["playerRotate"]
+        XCTAssertTrue(rotateButton.waitForExistence(timeout: 4))
+        XCTAssertGreaterThan(app.frame.width, app.frame.height, "解锁不应把播放器切到竖屏")
+        XCTAssertEqual(lock.value as? String, "未锁定")
+        XCTAssertEqual(rotateButton.label, "切换到竖屏")
+        capture(captureName + "-unlocked")
     }
 
     @MainActor private func submitSearch(_ text: String, in app: XCUIApplication) {
@@ -329,7 +331,8 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(episodes.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
         verifyOrientationLock(app, captureName: "online-landscape-locked")
-        rotate(app, to: .portrait)
+        app.buttons["playerRotate"].tap()
+        XCTAssertTrue(app.buttons["playerOrientationLock"].waitForNonExistence(timeout: 4))
         app.buttons["更多播放选项"].tap()
         XCTAssertTrue(app.buttons["系列"].waitForExistence(timeout: 5))
         app.buttons["系列"].tap()
@@ -839,6 +842,9 @@ final class PhoneUITests: XCTestCase {
         XCTAssertEqual(elapsed.label, position)
         capture("manual-landscape")
 
+        verifyOrientationLock(app, captureName: "manual-locked")
+        XCTAssertTrue(play.isHittable)
+        XCTAssertEqual(elapsed.label, position)
         switchAwayAndReturn(app)
         XCTAssertTrue(lock.waitForExistence(timeout: 4), "从其他应用返回后手动横屏丢失")
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
@@ -889,6 +895,7 @@ final class PhoneUITests: XCTestCase {
         XCTAssertTrue(lock.waitForExistence(timeout: 5))
         switchAwayAndReturn(app)
         XCTAssertTrue(lock.waitForExistence(timeout: 4))
+        verifyOrientationLock(app, captureName: "after-return-locked")
         rotate(app, to: .landscapeLeft)
         rotate(app, to: .portrait)
         XCTAssertTrue(lock.waitForNonExistence(timeout: 4))

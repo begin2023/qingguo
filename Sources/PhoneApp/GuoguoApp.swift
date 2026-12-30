@@ -112,13 +112,7 @@ final class PhoneOrientationController {
             rotation = .preservingLandscape
             refreshSupportedOrientations()
         } else if phase == .active, rotation == .preservingLandscape {
-            // UIKit caches the landscape-only mask. Restore device rotation and
-            // the current selection together before drawing the next frame.
-            rotation = .manualLandscape
-            UIView.performWithoutAnimation {
-                refreshSupportedOrientations()
-                requestGeometryUpdate(.landscape)
-            }
+            resumeLandscape()
         }
     }
 
@@ -148,19 +142,30 @@ final class PhoneOrientationController {
 
     func unlock(owner: UUID) {
         guard self.owner == owner else { return }
-        let target = unlockedTarget()
+        self.owner = nil
+        resumeLandscape()
+    }
+
+    private func resumeLandscape() {
+        // Refresh UIKit's cached mask so the next device rotation works, but
+        // keep the player horizontal even when the phone is currently upright.
+        rotation = .manualLandscape
+        UIView.performWithoutAnimation {
+            refreshSupportedOrientations()
+            requestGeometryUpdate(.landscape)
+        }
+    }
+
+    func release(owner: UUID) {
+        guard self.owner == owner else { return }
+        let target = dismissalTarget()
         self.owner = nil
         if target == .portrait { rotation = .automatic }
         refreshSupportedOrientations()
         requestGeometryUpdate(target)
     }
 
-    func release(owner: UUID) {
-        guard self.owner == owner else { return }
-        unlock(owner: owner)
-    }
-
-    private func unlockedTarget() -> UIInterfaceOrientationMask {
+    private func dismissalTarget() -> UIInterfaceOrientationMask {
         switch UIDevice.current.orientation {
         case .portrait, .portraitUpsideDown:
             return .portrait
