@@ -75,6 +75,8 @@ bash build-ios.sh iphoneos
 
 已有个人团队签名的开发环境可参考 [iPhone 开发记录](Docs/iOS进度.md) 和 [续签脚本](Scripts/ios-refresh.py)。构建本身不会开启自动续签。
 
+续签脚本默认通过 Xcode 的 USB 或局域网无线连接安装，也支持通过远端 HTTPS OTA 下发签名包；远端配置仅保存在本机，不纳入仓库。
+
 ## 致谢
 
 特别感谢 [beilunyang](https://github.com/beilunyang) 和 [Openhongguo](https://github.com/beilunyang/openhongguo) 的贡献者。你们提供的 Swift 接口让轻果的 Mac 和 iPhone 客户端能够共用同一套代码，获取短剧目录、搜索结果、分集信息、弹幕和播放地址。

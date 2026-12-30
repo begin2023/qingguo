@@ -1,5 +1,6 @@
 import datetime
 import importlib.util
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -147,6 +148,86 @@ class RefreshTests(unittest.TestCase):
         self.cached.unlink()
         job.restore_profile()
         self.assertEqual(self.cached.read_bytes(), b"original")
+
+    def write_remote_config(self):
+        config = {
+            "host": "ota-host",
+            "baseUrl": "https://ota.example.test:8443",
+            "path": "k/" + "a" * 32,
+            "remoteRoot": "/srv/guoguo-ota",
+        }
+        self.job.REMOTE_CONFIG.write_text(json.dumps(config))
+        return config
+
+    def test_remote_build_uses_offline_generic_destination(self):
+        job = self.job
+        output = job.BASE / "derived"
+        output.mkdir()
+        commands = []
+
+        def fake_run(command, message, cwd=None, timeout=60):
+            commands.append(command)
+            (output / "Build/Products/Release-iphoneos/Guoguo.app").mkdir(parents=True)
+            return b""
+
+        job.run = fake_run
+        app, expiry = job.build(job.PREPARED, output, self.identity, renew=True, offline=True)
+        command = commands[0]
+        self.assertIn("generic/platform=iOS", command)
+        self.assertNotIn("platform=iOS,id=" + self.identity[1], command)
+        self.assertIn("-allowProvisioningUpdates", command)
+        self.assertEqual(app, output / "Build/Products/Release-iphoneos/Guoguo.app")
+        self.assertEqual(expiry, self.expiry)
+
+    def test_remote_not_due_publishes_existing_package_once(self):
+        job = self.job
+        self.expiry += datetime.timedelta(days=3)
+        self.write_remote_config()
+        with patch.object(job, "publish_remote") as publish:
+            job.refresh_remote()
+            publish.assert_called_once_with(job.APP, self.expiry)
+            job.PUBLISHED.write_bytes(b"published")
+            publish.reset_mock()
+            job.refresh_remote()
+            publish.assert_not_called()
+
+    def test_remote_due_builds_offline_and_publishes(self):
+        job = self.job
+        self.write_remote_config()
+        product = job.BASE / "renewed.app"
+        product.mkdir()
+        newer = self.expiry + datetime.timedelta(days=6)
+        with patch.object(job, "build", return_value=(product, newer)) as build, \
+                patch.object(job, "publish_remote") as publish:
+            job.refresh_remote()
+            build.assert_called_once()
+            self.assertTrue(build.call_args.kwargs["renew"])
+            self.assertTrue(build.call_args.kwargs["offline"])
+            publish.assert_called_once_with(product, newer)
+        self.assertEqual(self.cached.read_bytes(), b"original")
+        self.assertFalse(job.BACKUP.exists())
+
+    def test_remote_unchanged_expiry_does_not_publish(self):
+        job = self.job
+        self.write_remote_config()
+        with patch.object(job, "build", return_value=(job.APP, self.expiry)), \
+                patch.object(job, "publish_remote") as publish:
+            with self.assertRaisesRegex(job.RefreshError, "没有延长"):
+                job.refresh_remote()
+            publish.assert_not_called()
+
+    def test_remote_upload_failure_does_not_mark_published(self):
+        job = self.job
+        self.write_remote_config()
+        product = job.BASE / "renewed.app"
+        product.mkdir()
+        newer = self.expiry + datetime.timedelta(days=6)
+        with patch.object(job, "build", return_value=(product, newer)), \
+                patch.object(job, "publish_remote", side_effect=job.RefreshError("upload failed")):
+            with self.assertRaisesRegex(job.RefreshError, "upload failed"):
+                job.refresh_remote()
+        self.assertFalse(job.PUBLISHED.exists())
+        self.assertFalse(job.PUBLISH_STATE.exists())
 
 
 if __name__ == "__main__":
